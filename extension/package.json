@@ -1,0 +1,37 @@
+{
+  "name": "chamber-memory-openchamber",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chamber Memory panel and private proxy for OpenChamber 2.8.0",
+  "type": "module",
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.8.0"
+    },
+    "id": "chamber-memory",
+    "name": "Memory",
+    "icon": "icon.svg",
+    "contributes": {
+      "panel": {
+        "entry": "panel/index.html",
+        "mobile": true
+      },
+      "statusSection": {
+        "source": {
+          "path": "/status",
+          "interval": 5000
+        },
+        "title": "Memory",
+        "height": 150
+      },
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "provides": [
+          "opencode"
+        ]
+      }
+    }
+  }
+}

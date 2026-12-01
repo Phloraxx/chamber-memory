@@ -191,6 +191,9 @@ importers:
       '@biomejs/biome':
         specifier: 2.6.9
         version: 2.6.9
+      '@openchamber/sdk':
+        specifier: 2.8.0
+        version: 2.8.0
       '@opencode/plugin':
         specifier: 2.3.2
         version: 2.3.2(@opentelemetry/semantic-conventions@1.45.0)(redis@6.4.0(@opentelemetry/api@1.9.0))(vite@8.4.0(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15))
@@ -1143,6 +1146,10 @@ packages:
   '@npmcli/run-script@10.0.4':
     resolution: {integrity: sha512-mGUWr1uMnf0le2TwfOZY4SFxZGXGfm4Jtay/nwAa2FLNAKXUoUwaGwBMNH36UHPtinWfTSJ3nqFQr0091CxVGg==}
     engines: {node: ^20.17.0 || >=22.9.0}
+
+  '@openchamber/sdk@2.8.0':
+    resolution: {integrity: sha512-8AgZaqv4fMG5Esd3yp+hWVzfkLLs0KCYP/0YbmTa74epOMbemSb/MIN61TfJsn0/oH1hKEc1E2VnyxBzAXu9BA==}
+    hasBin: true
 
   '@opencode/ai@2.3.2':
     resolution: {integrity: sha512-OpVFIB8AUY/Ax/OEhBWjgYjyBrSxWXZR79d0v3f6BXIeKwJVZ2Gk4n7U9u3srcwBF6SjII3/PhRWn0ByaHDqEg==}
@@ -3890,6 +3897,10 @@ snapshots:
       '@npmcli/promise-spawn': 9.0.2
       node-gyp: 12.4.0
       proc-log: 6.1.0
+
+  '@openchamber/sdk@2.8.0':
+    dependencies:
+      zod: 4.6.7
 
   '@opencode/ai@2.3.2':
     dependencies:
