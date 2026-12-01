@@ -66,6 +66,7 @@ const worker = createServer(async (req, res) => {
     return json(res, 200, { profile: [fact] });
   if (url.pathname === "/v1/status") {
     return json(res, 200, {
+      providerRetryAt: "2031-02-20T10:00:00.000Z",
       jobs: [
         { kind: "learn", status: "pending", error: null, count: 2 },
         { kind: "learn", status: "done", error: null, count: 9 },
@@ -240,7 +241,7 @@ frame.addEventListener('load', () => post(ready));
     need(await waitFor(() => has('dreaming') && has('enabled')), 'dreaming');
     const dream = need(await waitFor(() => byText('Run dream now')), 'dream button');
     dream.click();
-    need(await waitFor(() => has('Dream queued.') && has('enabled')), 'dream queued');
+     need(await waitFor(() => has('Dream queued.') && has('enabled')), 'dream queued');
 
     out.textContent = seen.join('\\n=== STEP ===\\n') + '\\n=== FINAL ===\\n' + body();
     document.title = 'done';
@@ -361,6 +362,7 @@ const checks = [
   "Dreaming",
   "enabled",
   "Dream queued.",
+  "Learning and dreaming are paused by the provider until",
   "Profile",
   "Search",
   "Queue",

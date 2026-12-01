@@ -4,6 +4,7 @@ import { serve } from "@hono/node-server";
 import { z } from "zod";
 import { MemoryStore } from "../core/store.js";
 import { memoryApi } from "./api.js";
+import { readProviderKey } from "./credentials.js";
 import { hybridRecall, loadEmbedder } from "./embedding.js";
 import {
   compatibleGenerate,
@@ -52,6 +53,7 @@ const env = z
     CHAMBER_MEMORY_OPENCODE_AUTHORIZATION: z.string().optional(),
     CHAMBER_MEMORY_PROVIDER_URL: z.url().optional(),
     CHAMBER_MEMORY_PROVIDER_KEY: z.string().optional(),
+    CHAMBER_MEMORY_PROVIDER_KEY_FILE: z.string().min(1).optional(),
     CHAMBER_MEMORY_MODEL: z.string().min(3),
     CHAMBER_MEMORY_DREAM_MODEL: z.string().min(3).optional(),
     CHAMBER_MEMORY_DREAM_HOUR_UTC: z.coerce
@@ -85,13 +87,17 @@ const {
 } = config;
 if (Boolean(openCodeUrl) === Boolean(providerUrl))
   throw new Error("Configure exactly one memory provider path");
+const keyFile = config.CHAMBER_MEMORY_PROVIDER_KEY_FILE;
+if (keyFile && (config.CHAMBER_MEMORY_PROVIDER_KEY || !providerUrl))
+  throw new Error(
+    "Configure the provider key file only for the direct provider, without an inline key",
+  );
+const providerKey = keyFile
+  ? readProviderKey(keyFile)
+  : config.CHAMBER_MEMORY_PROVIDER_KEY;
 function provider(model: string) {
   if (providerUrl)
-    return compatibleGenerate(
-      new URL(providerUrl),
-      model,
-      config.CHAMBER_MEMORY_PROVIDER_KEY,
-    );
+    return compatibleGenerate(new URL(providerUrl), model, providerKey);
   if (!openCodeUrl) throw new Error("Missing OpenCode provider URL");
   return openCodeGenerate(
     new URL(openCodeUrl),
@@ -182,8 +188,8 @@ const timer = setInterval(() => {
 
 async function stop() {
   clearInterval(timer);
-  server.close();
-  await running;
+  const closed = new Promise<void>((done) => server.close(() => done()));
+  await Promise.all([closed, running]);
   store.close();
 }
 process.once("SIGTERM", () => void stop());

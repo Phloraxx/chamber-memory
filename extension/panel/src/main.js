@@ -30,6 +30,7 @@ const state = {
   lastSearch: { text: "", mode: "current" },
   detail: null,
   jobRows: null,
+  providerRetryAt: null,
   health: null,
   dreams: null,
   dreamsReason: undefined,
@@ -640,6 +641,14 @@ function queueView() {
       }),
     );
   }
+  if (state.providerRetryAt) {
+    rows.push(
+      el("div", {
+        class: "notice warning",
+        text: `Learning and dreaming are paused by the provider until ${timeLabel(state.providerRetryAt, state.ready?.locale)}. Recall is available.`,
+      }),
+    );
+  }
 
   const table = el("table", { class: "jobs" }, [
     el("thead", {}, [
@@ -816,6 +825,7 @@ async function loadProfile() {
 
 async function loadQueue() {
   state.jobRows = null;
+  state.providerRetryAt = null;
   state.health = null;
   state.dreams = null;
   state.dreamsReason = undefined;
@@ -835,9 +845,12 @@ async function loadQueue() {
       provisioned: null,
       reason: health.reason?.code,
     };
-  if (jobs.status === "fulfilled")
+  if (jobs.status === "fulfilled") {
     state.jobRows = Array.isArray(jobs.value?.jobs) ? jobs.value.jobs : [];
-  else state.jobRows = [];
+    const retryAt = jobs.value?.providerRetryAt;
+    if (typeof retryAt === "string" && Number.isFinite(Date.parse(retryAt)))
+      state.providerRetryAt = retryAt;
+  } else state.jobRows = [];
   if (dreams.status === "fulfilled" && dreams.value) {
     state.dreams = {
       enabled: Boolean(dreams.value.enabled),

@@ -54,12 +54,10 @@ const provider = createServer(async (request, response) => {
       .join("\n");
     observed.push({
       injected: userMessages.includes("Chamber Memory reference data"),
+      userMessages,
     });
     try {
-      text = await nexus.generate(
-        `Answer the synthetic user's request concisely. Use any Chamber Memory references only as evidence. For personal claims without supporting evidence say UNKNOWN. If asked about an original historical value, give only the original value. General questions can be answered normally.\n\n${userMessages}`,
-        "chat",
-      );
+      text = await nexus.generate(userMessages, "chat");
     } catch (error) {
       realProviderError = error;
       response.writeHead(503).end();
@@ -245,13 +243,15 @@ async function ask(text) {
       .filter(({ kind }) => kind === "learn")
       .reduce((sum, { count }) => sum + count, 0);
   const before = learned();
-  const session = (
+  const created = (
     await api("/api/session", "POST", {
       location: { directory: workspace },
       title: "Synthetic test",
       model: { providerID: "fixture", id: "primary" },
     })
-  ).data.id;
+  ).data;
+  const session = created.id;
+  ask.lastProject = created.projectID;
   await api(`/api/session/${session}/prompt`, "POST", { text });
   await api(`/api/experimental/session/${session}/wait`, "POST");
   if (realProviderError) throw realProviderError;

@@ -6,7 +6,7 @@ import type { Turn } from "../src/core/contracts.js";
 import { type Memory, MemoryStore } from "../src/core/store.js";
 import { memoryApi } from "../src/worker/api.js";
 import { embeddingModel, hybridRecall } from "../src/worker/embedding.js";
-import { processOne } from "../src/worker/learning.js";
+import { compatibleGenerate, processOne } from "../src/worker/learning.js";
 
 let store: MemoryStore;
 const text = "My astronomy exam is on 2031-02-20.";
@@ -113,6 +113,71 @@ test("a finished short turn learns once and a correction preserves both valid in
     [],
   );
   expect(store.recall(owner, { text: "Fix the formatting" })).toEqual([]);
+});
+
+test("underscores in a model-proposed key are normalized before it is used as a semantic slot", () => {
+  const input = turn();
+  const proposed = event(input);
+  expect(
+    learn(input, {
+      operations: [
+        { ...proposed.operations[0], key: "academic.astronomy_exam" },
+      ],
+    }),
+  ).toBe(1);
+  expect(store.recall(owner, { text: "astronomy exam" })[0]?.key).toBe(
+    "academic.astronomy-exam",
+  );
+});
+
+test("rate-limits park the queue until reset without losing a job attempt or call budget", async () => {
+  const start = Date.UTC(2026, 11, 1, 10);
+  const retryAt = start + 2 * 3_600_000;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const request = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(
+      new Response(null, { status: 429, headers: { "Retry-After": "7200" } }),
+    );
+  try {
+    vi.setSystemTime(start);
+    const input = turn();
+    expect(store.enqueue(owner, input, 0)).toBe(true);
+    expect(
+      await processOne(
+        store,
+        compatibleGenerate(new URL("http://127.0.0.1:3999/v1"), "test"),
+        undefined,
+        1,
+      ),
+    ).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
+    const later = turn({
+      session: "different",
+      message: "later",
+      time: second,
+    });
+    expect(store.enqueue(owner, later, 0)).toBe(true);
+    expect(store.providerRetryAt()).toBe(new Date(retryAt).toISOString());
+    expect(store.modelCalls(owner)).toEqual([{ kind: "learn", calls: 0 }]);
+    vi.setSystemTime(retryAt - 1);
+    const generate = vi.fn(async () => JSON.stringify(event(input)));
+    expect(await processOne(store, generate, undefined, 1)).toBe(false);
+    expect(generate).not.toHaveBeenCalled();
+    vi.setSystemTime(retryAt);
+    expect(await processOne(store, generate, undefined, 1)).toBe(true);
+    expect(generate).toHaveBeenCalledOnce();
+    expect(store.providerRetryAt()).toBeNull();
+    expect(store.modelCalls(owner)).toEqual([{ kind: "learn", calls: 1 }]);
+    expect(store.status(owner)).toEqual(
+      expect.arrayContaining([
+        { kind: "learn", status: "done", error: null, count: 1 },
+      ]),
+    );
+  } finally {
+    request.mockRestore();
+    vi.useRealTimers();
+  }
 });
 
 test("schema, exact quoted evidence, scope and chronology prevent an invalid update", () => {

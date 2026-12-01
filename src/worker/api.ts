@@ -132,6 +132,7 @@ export function memoryApi(
     return c.json({
       jobs: store.status(owner),
       modelCallsToday: store.modelCalls(owner),
+      providerRetryAt: store.providerRetryAt(),
     });
   });
   app.get("/v1/facts/:id", (c) => {

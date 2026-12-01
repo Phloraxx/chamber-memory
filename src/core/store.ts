@@ -184,6 +184,9 @@ export class MemoryStore {
         WHERE (candidate.status = 'pending' AND candidate.available <= @clock OR candidate.status = 'running' AND candidate.expires <= @clock)
           AND NOT EXISTS (SELECT 1 FROM jobs WHERE status = 'running' AND expires > @clock)
           AND NOT EXISTS (
+            SELECT 1 FROM jobs WHERE status = 'pending' AND available > @clock AND error = 'provider-rate-limit'
+          )
+          AND NOT EXISTS (
             SELECT 1 FROM jobs AS prior WHERE prior.session = candidate.session AND prior.session != ''
               AND prior.rowid < candidate.rowid AND prior.status IN ('pending', 'running')
           )
@@ -209,6 +212,58 @@ export class MemoryStore {
       })
       .where(and(eq(jobs.id, claim.id), eq(jobs.lease, claim.lease)))
       .run();
+  }
+
+  deferProvider(
+    claim: Claim,
+    reservedAt: number,
+    retryAt?: number,
+    clock = Date.now(),
+  ) {
+    const available = Math.min(
+      clock + 86_400_000,
+      Math.max(clock + 30_000, retryAt ?? clock + 300_000),
+    );
+    this.db.transaction(
+      (tx) => {
+        const parked = tx
+          .update(jobs)
+          .set({
+            status: "pending",
+            lease: null,
+            expires: null,
+            available,
+            error: "provider-rate-limit",
+            attempts: Math.max(0, claim.attempts - 1),
+          })
+          .where(and(eq(jobs.id, claim.id), eq(jobs.lease, claim.lease)))
+          .run();
+        if (!parked.changes) return;
+        const day = new Date(reservedAt).toISOString().slice(0, 10);
+        tx.update(modelUsage)
+          .set({ calls: sql`max(0, ${modelUsage.calls} - 1)` })
+          .where(
+            eq(
+              modelUsage.id,
+              digest("model-usage", claim.owner, day, claim.kind),
+            ),
+          )
+          .run();
+      },
+      { behavior: "immediate" },
+    );
+  }
+
+  providerRetryAt(clock = Date.now()) {
+    const row = this.sqlite
+      .prepare(`
+      SELECT MIN(available) AS available FROM jobs
+      WHERE status = 'pending' AND available > ? AND error = 'provider-rate-limit'
+    `)
+      .get(clock) as { available: number | null };
+    return row.available === null
+      ? null
+      : new Date(row.available).toISOString();
   }
 
   reserveModelCall(claim: Claim, limit: number, clock = Date.now()) {

@@ -18,6 +18,7 @@ Create a private configuration directory, and put worker variables in a `0600` e
 | `CHAMBER_MEMORY_TOKEN` | OpenCode host and approved OpenCode import. Required. |
 | `CHAMBER_MEMORY_ADMIN_TOKEN` | Optional panel, corrections, forgetting, opt-out, dream controls, and legacy staging. |
 | `CHAMBER_MEMORY_READ_TOKEN` | Optional MCP access to personal memory. |
+| `CHAMBER_MEMORY_PROVIDER_KEY_FILE` | Optional private token file for the direct provider. File must be regular, nonsymlink and owned by the worker. Do not combine with `CHAMBER_MEMORY_PROVIDER_KEY`. |
 | `CHAMBER_MEMORY_DB` | Defaults to `~/.local/state/chamber-memory/memory.db`; parent must be private. |
 | `CHAMBER_MEMORY_OWNER` | Owner bound to the configured credentials, default `local`. Use one worker/store per owner when operating for multiple people. |
 | `CHAMBER_MEMORY_MODEL` | Learner model ID; required and separate from the active chat selection. |
@@ -36,7 +37,7 @@ Start under an operator-managed supervisor or in the foreground:
 node --env-file="$HOME/.config/chamber-memory/worker.env" dist/worker/main.js
 ```
 
-`GET /health` checks the HTTP process; authenticated `GET /v1/status` reports queue outcomes, classified errors and model attempts today. It does not report provider dollars or tokens. Model failures retry up to four attempts with backoff. Pending and failed jobs retain eligible input for retry; successful jobs retain receipts and evidence quotes rather than the original turn payload.
+`GET /health` checks the HTTP process; authenticated `GET /v1/status` reports queue outcomes, classified errors, counted model attempts today and `providerRetryAt` if the provider has paused the queue. It does not report provider dollars or tokens. A rate limit parks learning and dreaming until the provider's `Retry-After`/reset time (five minutes when unknown) without spending a job retry or the local daily allowance. Recall remains available. Other failures retry up to four attempts with backoff; terminal failures retain their eligible input for diagnosis but are not requeued automatically. Successful jobs retain receipts and evidence quotes rather than the original turn payload.
 
 ## OpenCode adapter
 

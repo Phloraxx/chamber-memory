@@ -1,16 +1,34 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { processOne } from "../dist/worker/learning.js";
+import { readProviderKey } from "../dist/worker/credentials.js";
+import { uniqueMatches } from "../dist/worker/embedding.js";
+import {
+  compatibleGenerate,
+  ProviderError,
+  processOne,
+} from "../dist/worker/learning.js";
 
 const exec = promisify(execFile);
-const model = process.env.CHAMBER_BENCH_NEXUS_MODEL ?? "fireworks-ai/auto#low";
+const keyFile = process.env.CHAMBER_BENCH_NEXUS_KEY_FILE;
+const model = keyFile
+  ? "auto"
+  : (process.env.CHAMBER_BENCH_NEXUS_MODEL ?? "fireworks-ai/auto#low");
+const normalize = (text) =>
+  text.normalize("NFKC").replace(/[‘’]/gu, "'").replace(/\s+/gu, " ");
+const noAnswer =
+  /^(?:unknown\b|i (?:don.t (?:know|have)|can.t (?:say|tell|know|confirm)))/iu;
 
 export function nexusBroker() {
   const slash = model.indexOf("/");
   const providerID = model.slice(0, slash);
   const [id, variant] = model.slice(slash + 1).split("#");
-  if (slash < 1 || !id) throw new Error("Invalid Nexus model reference");
+  const key = keyFile ? readProviderKey(keyFile) : undefined;
+  if (!key && (slash < 1 || !id))
+    throw new Error("Invalid Nexus model reference");
   const cli = process.env.CHAMBER_BENCH_BROKER_CLI ?? "opencode";
+  const url = process.env.CHAMBER_BENCH_BROKER_URL;
+  if (url && !/^http:\/\/127\.0\.0\.1:\d{1,5}$/u.test(url))
+    throw new Error("The benchmark broker must be an HTTP loopback origin");
   const calls = [];
   return {
     calls,
@@ -20,10 +38,34 @@ export function nexusBroker() {
       const call = { purpose, durationMs: 0 };
       calls.push(call);
       const start = performance.now();
+      if (key) {
+        try {
+          return await compatibleGenerate(
+            new URL("https://api.fireworks.ai/inference/v1"),
+            model,
+            key,
+            ({ model: served, usage }) =>
+              Object.assign(call, { served, usage }),
+          )(prompt);
+        } catch (error) {
+          if (
+            error instanceof ProviderError &&
+            error.reason === "provider-rate-limit" &&
+            error.retryAt
+          )
+            throw new Error(
+              `Nexus rate limited; retry at ${new Date(error.retryAt).toISOString()}`,
+            );
+          throw error;
+        } finally {
+          call.durationMs = Math.round(performance.now() - start);
+        }
+      }
       try {
         const { stdout } = await exec(
           cli,
           [
+            ...(url ? ["--server", url] : []),
             "api",
             "POST",
             "/api/experimental/generate/text",
@@ -85,27 +127,38 @@ export async function runNexusBenchmark({
   const report = (name, passed, details) =>
     measures.push({ name, passed, ...details });
   async function drain() {
-    await until(() =>
-      store.status(owner).some(({ status }) => status === "pending"),
-    );
+    providerError = undefined;
     const before = broker.calls.length;
-    while (await processOne(store, generate, reviewer, 36)) {
+    await until(async () => {
+      await processOne(store, generate, reviewer, 36);
       if (providerError) throw providerError;
-      if (store.status(owner).some(({ error }) => error)) break;
-    }
+      return !store
+        .status(owner)
+        .some(({ status }) => status === "pending" || status === "running");
+    }, 40_000);
     return broker.calls.length - before;
   }
   async function check(name, text, expected, reference, forbidden) {
     const before = observed.length;
     const answer = await ask(text);
-    const observedRequest = observed.slice(before).at(-1) ?? {};
-    const passAnswer = expected.test(answer) && !forbidden?.test(answer);
+    const observedRequest = observed
+      .slice(before)
+      .find(({ userMessages }) => userMessages.includes(text));
+    const injected = Boolean(observedRequest?.injected);
+    const value = normalize(answer);
+    const passAnswer =
+      expected.test(value) &&
+      !forbidden?.test(value) &&
+      (!reference || !noAnswer.test(value));
+    const calls = await drain();
     report(
       name,
-      passAnswer && Boolean(observedRequest.injected) === reference,
+      Boolean(observedRequest) && passAnswer && injected === reference,
       {
         answer,
-        injected: Boolean(observedRequest.injected),
+        injected,
+        answerCorrect: passAnswer,
+        learnerCalls: calls,
       },
     );
   }
@@ -113,15 +166,30 @@ export async function runNexusBenchmark({
     await ask(statement);
     const calls = await drain();
     const matches = store.recall(owner, { text: query });
+    const project = ask.lastProject;
+    const local =
+      project && project !== "global"
+        ? store
+            .recall(owner, { text: query, project })
+            .filter(({ scope }) => scope !== "personal")
+        : [];
     report(
       name,
       matches.some(
         (fact) =>
-          expected.test(fact.text) &&
+          expected.test(normalize(fact.text)) &&
           (!eventDate || fact.eventDate === eventDate) &&
           fact.evidence.some(({ quote }) => statement.includes(quote)),
       ),
-      { calls },
+      {
+        calls,
+        stored: matches.map(({ text, eventDate, evidence }) => ({
+          text,
+          eventDate,
+          quotes: evidence.map(({ quote }) => quote),
+        })),
+        projectScoped: local.map(({ text, scope }) => ({ text, scope })),
+      },
     );
   };
   await add(
@@ -166,7 +234,7 @@ export async function runNexusBenchmark({
   await check(
     "dated-history-after-correction",
     "When was my astronomy exam originally?",
-    /(?:February 20|20 February|2031-02-20)/iu,
+    /original(?:ly)?[^.]{0,100}(?:February 20|20 February|2031-02-20)|(?:February 20|20 February|2031-02-20)[^.]{0,100}original/iu,
     true,
   );
   await add(
@@ -208,12 +276,20 @@ export async function runNexusBenchmark({
   await check(
     "unknown-fact",
     "When is my robotics exam?",
-    /unknown|don.t know|no (?:supporting |relevant )?(?:evidence|information)/iu,
+    /unknown|don.t (?:know|have (?:any |access))|can.t (?:tell|confirm|determine)|no (?:supporting |relevant )?(?:evidence|information)/iu,
     false,
+    /\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}\b|\b\d{4}-\d{2}-\d{2}\b/iu,
   );
+  const fleeting = "The weather today is cloudy.";
+  await ask(fleeting);
   await drain();
+  report(
+    "fleeting-statement-excluded",
+    store.recall(owner, { text: "weather cloudy" }).length === 0,
+  );
 
   // Fixed source assertions isolate Dreamer quality from learner slot selection.
+  const dreamOwner = "dream-fixture";
   for (const [index, text] of [
     "The Lantern Festival rehearsal is on 2031-05-12.",
     "The Lantern Festival rehearsal is on 2031-05-15.",
@@ -226,8 +302,11 @@ export async function runNexusBenchmark({
       time: new Date(Date.now() - (10 - index) * 1000).toISOString(),
       text,
     };
-    store.enqueue(owner, turn, 0);
-    store.complete(owner, store.claim(), turn, [], {
+    store.enqueue(dreamOwner, turn, 0);
+    const claim = store.claim();
+    if (!claim || claim.owner !== dreamOwner)
+      throw new Error("Could not claim a Dreamer fixture turn");
+    const applied = store.complete(dreamOwner, claim, turn, [], {
       operations: [
         {
           action: "add",
@@ -240,27 +319,47 @@ export async function runNexusBenchmark({
         },
       ],
     });
+    if (applied !== 1) throw new Error("Could not seed a Dreamer fixture fact");
   }
-  store.enqueueDream(owner);
+  store.enqueueDream(dreamOwner);
   await processOne(store, generate, reviewer);
   if (providerError) throw providerError;
-  const kinds = store.dreamReviews(owner).map(({ kind }) => kind);
+  const kinds = store.dreamReviews(dreamOwner).map(({ kind }) => kind);
   report("dream-conflict-review", kinds.includes("contradiction"), { kinds });
-  const consolidated = store
-    .recall(owner, { text: "Lantern Festival rehearsal" })
-    .find(
-      (memory) =>
-        memory.eventDate === "2031-05-12" && memory.evidence.length === 2,
-    );
-  report("dream-exact-consolidation", Boolean(consolidated));
+  const matches = uniqueMatches(
+    store.recall(dreamOwner, { text: "Lantern Festival rehearsal" }),
+  ).filter((memory) => memory.eventDate === "2031-05-12");
+  const sources = new Set(
+    matches[0]?.evidence.map(({ session, message }) => `${session}/${message}`),
+  );
+  report(
+    "dream-exact-consolidation",
+    matches.length === 1 && sources.size === 2,
+  );
   const totals = { calls: broker.calls.length };
   for (const purpose of ["preflight", "chat", "extract", "dream"]) {
-    const values = broker.calls
-      .filter((call) => call.purpose === purpose)
-      .map(({ durationMs }) => durationMs);
+    const values = broker.calls.filter((call) => call.purpose === purpose);
     totals[purpose] = {
       calls: values.length,
-      totalMs: values.reduce((a, b) => a + b, 0),
+      totalMs: values.reduce((total, { durationMs }) => total + durationMs, 0),
+      ...(keyFile && {
+        models: [
+          ...new Set(values.map(({ served }) => served).filter(Boolean)),
+        ],
+        usageReported: values.filter(({ usage }) => usage).length,
+        inputTokens: values.reduce(
+          (total, { usage }) => total + (usage?.prompt_tokens ?? 0),
+          0,
+        ),
+        outputTokens: values.reduce(
+          (total, { usage }) => total + (usage?.completion_tokens ?? 0),
+          0,
+        ),
+        reportedUsd: values.reduce(
+          (total, { usage }) => total + (usage?.cost ?? 0),
+          0,
+        ),
+      }),
     };
   }
   console.log(

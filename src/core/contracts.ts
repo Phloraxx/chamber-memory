@@ -58,8 +58,9 @@ const assertion = {
   text: z.string().trim().min(5).max(500),
   key: z
     .string()
-    .regex(/^[a-z0-9]+(?:[.-][a-z0-9]+)+$/)
-    .max(100),
+    .regex(/^[a-z0-9]+(?:[._-][a-z0-9]+)+$/)
+    .max(100)
+    .transform((key) => key.replaceAll("_", "-")),
   scope,
   category,
   eventDate: day.optional(),

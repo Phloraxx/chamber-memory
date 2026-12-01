@@ -14,6 +14,7 @@ const children = [];
 const outputs = [];
 const scratch = mkdtempSync("/tmp/opencode/chamber-host-check-");
 const home = join(scratch, "home");
+const incumbent = process.env.CHAMBER_BENCH_INCUMBENT;
 mkdirSync(join(home, ".config", "chamber-memory"), {
   recursive: true,
   mode: 0o700,
@@ -31,6 +32,21 @@ const env = {
 };
 const adminFile = join(home, ".config", "chamber-memory", "extension.json");
 writeFileSync(adminFile, JSON.stringify({ token }), { mode: 0o600 });
+if (incumbent) {
+  mkdirSync(join(home, ".config", "opencode"), { mode: 0o700 });
+  writeFileSync(
+    join(home, ".config", "opencode", "opencode.json"),
+    JSON.stringify({
+      plugins: [resolve(incumbent)],
+    }),
+    { mode: 0o600 },
+  );
+  writeFileSync(
+    join(home, ".config", "chamber-memory", "opencode.json"),
+    JSON.stringify({ token }),
+    { mode: 0o600 },
+  );
+}
 const worker = new MemoryStore(join(scratch, "worker.db"));
 const app = memoryApi(worker, [{ owner: "fixture", token, access: "admin" }]);
 const http = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 4771 });
@@ -59,11 +75,16 @@ async function address() {
   await new Promise((done) => net.close(done));
   return { port: String(port), base: `http://127.0.0.1:${port}` };
 }
-async function request(base, path, { method = "GET", body, auth } = {}) {
+async function request(
+  base,
+  path,
+  { method = "GET", body, auth, directory } = {},
+) {
   return fetch(`${base}${path}`, {
     method,
     headers: {
       ...(auth ? { Authorization: auth } : {}),
+      ...(directory ? { "x-opencode-directory": directory } : {}),
       "Content-Type": "application/json",
     },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -99,6 +120,84 @@ try {
   const ocInfo = await read(
     await ready(() => request(code.base, "/api/info", { auth })),
   );
+  if (incumbent) {
+    let lastPlugins;
+    const openLocation = async (directory) => {
+      await read(
+        await request(code.base, "/api/session", {
+          method: "POST",
+          auth,
+          directory,
+          body: { location: { directory }, title: "Isolated plugin check" },
+        }),
+      );
+    };
+    const loadPlugins = async (directory) => {
+      const query = new URLSearchParams({ "location[directory]": directory });
+      const info = await read(
+        await request(code.base, `/api/plugin?${query}`, { auth, directory }),
+      );
+      lastPlugins = info.data
+        .filter(({ id }) => !id.startsWith("opencode."))
+        .map(({ id, state }) => ({ id, ...state }));
+      return info.data
+        .filter(({ state }) => state.status === "active")
+        .map(({ id }) => id);
+    };
+    let global = [];
+    await openLocation(home);
+    const startup = Date.now() + 7_000;
+    while (Date.now() < startup) {
+      global = await loadPlugins(home);
+      if (global.some((id) => /magic.context/iu.test(id))) break;
+      await delay(150);
+    }
+    const magicContext = global.find((id) => /magic.context/iu.test(id));
+    assert.ok(
+      magicContext,
+      `Magic Context inactive: ${JSON.stringify(lastPlugins)}`,
+    );
+    assert.ok(!global.includes("chamber-memory"));
+    const pilot = join(scratch, "pilot");
+    mkdirSync(pilot);
+    const localConfig = join(pilot, "opencode.json");
+    writeFileSync(
+      localConfig,
+      JSON.stringify({
+        plugins: [
+          { package: resolve("."), options: { capture: false, recall: false } },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+    await openLocation(pilot);
+    let local = [];
+    const activating = Date.now() + 7_000;
+    while (Date.now() < activating) {
+      local = await loadPlugins(pilot);
+      if (local.includes(magicContext) && local.includes("chamber-memory"))
+        break;
+      await delay(150);
+    }
+    assert.ok(
+      local.includes(magicContext) && local.includes("chamber-memory"),
+      JSON.stringify(lastPlugins),
+    );
+    assert.ok(!(await loadPlugins(home)).includes("chamber-memory"));
+    rmSync(localConfig);
+    let removed = false;
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      if (!(await loadPlugins(pilot)).includes("chamber-memory")) {
+        removed = true;
+        break;
+      }
+      await delay(150);
+    }
+    console.log(
+      `Isolated running OpenCode: Magic Context and Chamber Memory active together in a new pilot location. Automatic removal within 5 seconds: ${removed}.`,
+    );
+  }
   const session = (
     await read(
       await request(code.base, "/api/session", {
