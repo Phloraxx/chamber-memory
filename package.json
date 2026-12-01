@@ -1,0 +1,38 @@
+{
+  "name": "chamber-memory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.18.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./dist/opencode/plugin.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "check": "biome ci . && tsc --noEmit",
+    "test": "vitest run",
+    "start": "node dist/worker/main.js",
+    "db:generate": "drizzle-kit generate --dialect sqlite --schema ./src/core/schema.ts --out ./migrations"
+  },
+  "dependencies": {
+    "@hono/node-server": "1.19.14",
+    "@huggingface/transformers": "3.8.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "better-sqlite3": "12.11.1",
+    "drizzle-orm": "0.45.4",
+    "hono": "4.13.23",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@opencode/plugin": "2.3.2",
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "22.20.7",
+    "drizzle-kit": "0.31.11",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

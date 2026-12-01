@@ -1,0 +1,41 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1796116636845,
+      "tag": "0000_powerful_zaladane",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796116719714,
+      "tag": "0001_memory_fts",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796117278497,
+      "tag": "0002_vectors_and_reviews",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796117780623,
+      "tag": "0003_model_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796117963059,
+      "tag": "0004_archive_candidates",
+      "breakpoints": true
+    }
+  ]
+}
