@@ -1,0 +1,14 @@
+# References and evidence
+
+Reviewed December 1, 2026. Upstream docs may change; pin commit/release during implementation.
+
+- Dusk memory reference: https://github.com/DuskBotAI/duskbot/blob/main/docs/memory.md — observable design: background capture after idle/turn count, global profile + topic notes, quoted evidence, new/repeat/change/end, SQLite FTS and local embeddings, time-aware retrieval, nightly consolidation, scoped chat search, journal. Dusk's helper model is a fallback for unsupported jobs, not a universal override. Its source is PolyForm Noncommercial (https://github.com/DuskBotAI/duskbot); not permissively open source. Independently implement behavior, do not copy code or distinctive prompts; review license before reuse.
+- OpenAI dreaming overview: https://openai.com/index/chatgpt-memory-dreaming/ — background synthesis and freshness as product design goals; proprietary backend, storage, exact scheduling and model routing undisclosed.
+- OpenChamber SDK https://docs.openchamber.dev/sdk/ and https://github.com/openchamber/openchamber/tree/main/packages/sdk — service/panel permissions, session events, contributes.opencodePlugin. https://docs.openchamber.dev/extensions/ — managed host versus isolated/external host caveats.
+- OpenCode plugin docs https://opencode.ai/docs/build/plugins/effect and https://opencode.ai/docs/build/plugins/ — verify pinned V2 APIs and event types. V2 prompt admission versus context before model dispatch; use primary flow, not auxiliary title/compaction.
+- Magic Context https://github.com/cortexkit/magic-context — compression-driven Historian, Dreamer, project memories and native search. Local inspected package v0.49.93 had raw history search scoped per session; index counts did not guarantee global recall.
+- Codex Memory community port https://github.com/moritzfl/opencode-codex-memory — extraction/consolidation models, idle/age eligibility, summary injection and search; compare as baseline, no need to replicate its six-hour defaults. Version 0.10.3 docs supported OpenCode 2. Separate versions v1/v2 with different generalization behavior.
+- Honcho https://github.com/plastic-labs/honcho — API, async derivation and peer memory, PostgreSQL/pgvector. Hindsight https://github.com/vectorize-io/hindsight — retention and recall; heavier standalone backend. Previous benchmark incomplete, not evidence of inherent inferiority.
+- Potential libraries to assess, not selected dependencies: https://github.com/gordonkjlee/facthouse ; https://github.com/ashbhati/openmem ; https://github.com/rothnic/opencode-memory-agent ; https://github.com/moto-westai/consolidation-memory . Check license, maturity, actual extraction and retrieval design before adopting.
+
+Prefer upstream source/API schemas over third-party marketing. No claim that current SDK is compatible with local installed version until spike proves it.
