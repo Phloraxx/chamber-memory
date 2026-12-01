@@ -1,6 +1,20 @@
 # Chamber Memory
 
-Private design workspace — implementation not started. Goal: a self-hosted, ChatGPT-like personal memory layer for ordinary conversations AND coding work, distributed through OpenChamber/OpenCode, with reusable core and MCP access.
+Self-hosted personal memory for ordinary conversations, academic work and software projects. An independent worker learns from finished OpenCode turns and brings relevant evidence into new conversations before the primary model runs. It keeps one SQLite store and one durable queue.
+
+**Status:** runnable, tested with isolated hosts and synthetic conversations. Production installation, a real-model quality comparison and historical backfill are separate rollout gates.
+
+```bash
+pnpm install --frozen-lockfile
+pnpm check
+pnpm test
+pnpm build
+node tests/host-smoke.mjs /path/to/opencode
+```
+
+- [Run and configure the worker, plugin, panel and MCP](docs/OPERATIONS.md)
+- [Measured results and rollout gates](docs/MILESTONES.md)
+- [Dry-run and import historical sources](docs/IMPORT-USAGE.md)
 
 ## Read in order
 - [AGENTS.md](AGENTS.md): binding implementation guardrails.
@@ -11,10 +25,12 @@ Private design workspace — implementation not started. Goal: a self-hosted, Ch
 - [Validation](docs/VALIDATION.md): acceptance tests, evaluation gates.
 - [Implementation roadmap](docs/ROADMAP.md).
 - [Research references](docs/REFERENCES.md).
+- [Pinned upstream implementation research](docs/UPSTREAM-RESEARCH.md).
+- [Installed OpenChamber compatibility](docs/OPENCHAMBER-COMPAT.md).
 - [Worker prompt](WORKER_PROMPT.md): handoff to implementation agent.
 
 ## Decisions
-TypeScript, SQLite/WAL + Drizzle, FTS5 and local embeddings, one durable job queue and one writer authority. A small extension-managed worker owns persistence; an OpenCode plugin supplies automatic capture and recall; an OpenChamber panel exposes management; MCP exposes explicit access. Hono is a proposed local transport, not a mandatory extra server if the SDK's existing service transport suffices. No PostgreSQL, Redis, remote vector DB, fork, or compulsory cloud service.
+TypeScript, SQLite/WAL + Drizzle, FTS5, optional offline embeddings and one writer. The supervised worker owns persistence. The OpenCode plugin captures and recalls; the OpenChamber extension proxies management calls; the MCP adapter provides read-only search and history. See [DECISIONS.md](docs/DECISIONS.md) for the reasons and exact compatibility evidence.
 
 Dusk's observable design is a reference, not code to copy. Its license is noncommercial; use independently authored code and document dependency licenses.
 

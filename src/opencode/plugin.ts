@@ -29,6 +29,7 @@ const openchamberMetadata = z.object({
   promptedBy: z.unknown().optional(),
 });
 const response = z.object({
+  disabled: z.boolean().optional(),
   matches: z
     .array(
       z.object({
@@ -267,6 +268,7 @@ export default Plugin.define({
             project: project === "global" ? undefined : project,
           }),
         );
+        if (result.disabled) return;
         const snippets: string[] = [];
         let remaining = 3_600;
         for (const match of result.matches) {

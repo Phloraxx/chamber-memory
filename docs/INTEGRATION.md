@@ -1,23 +1,26 @@
 # Host integration and transport
 
-## Verified upstream design direction (not yet verified locally)
-OpenChamber SDK documents extension-managed local services, panels, transcript permissions, session event subscription and contributes.opencodePlugin. Current OpenCode V2 docs describe session context hooks before model dispatch, prompt admission hooks, and event subscription. SDK current main may differ from installed version. Discover exact APIs on target version; pin minimal supported release. Do not invent hook names or assume OpenChamber owns all OpenCode processes.
+## Verified compatibility
+
+The shared OpenCode server was running 2.3.2 while the executable installed on disk was 2.4.3. The native plugin was compiled against the 2.3.2 SDK and exercised in both isolated hosts. OpenChamber 2.8.0 is the panel target. See [OPENCHAMBER-COMPAT.md](OPENCHAMBER-COMPAT.md) for exact extension evidence and [DECISIONS.md](DECISIONS.md) for the generation broker difference. The supervised loopback worker is the only process with SQLite access.
 
 ## OpenCode plugin
 - Observe lifecycle/idle/completed-turn events through documented SDK; durable catch-up handles missed event and startup.
-- Use V2 context hook for primary model requests only; inspect host semantics before implementation. Inject bounded, clearly delimited untrusted retrieved facts as model-only context. Do not persist injected text as user-authored history; exclude it from extraction. Respect other plugins and prompt cache.
-- Explicit memory tools (search, remember, correct, forget, status). Prefer typed worker client; avoid blocking model dispatch on extraction. Distinct namespace.
+- The V2 `context` hook inserts bounded evidence in the outgoing user content. It never changes persisted history or captures injected text. The `prompt` hook signs original admission; the completed-suffix scanner validates this marker before submitting user text.
+- `chamber_memory_search` is scoped to the active session. The panel handles corrections, forgetting and job controls. Only local recall waits on model dispatch, with a short fail-open timeout.
 - Test shared OpenCode service, OpenChamber-managed process, standalone CLI, parallel sessions, child sessions and fork; never double-capture. Isolated spaces may not receive managed plugins; report coverage.
 - For inference use a documented provider call or isolated transient generation when available; explicit provider config fallback. No shell/tool access; prevent helper recursion. Do not assume every configured provider works.
 
 ## OpenChamber extension
-Manifest, versioned SDK panel, local worker lifecycle and data directory, approved service/session permissions, contributes.opencodePlugin where supported. On shared/external host, document supported manual registration if needed. UI: profile, facts (current/history), evidence, correction/forget, learning controls, import progress, pending/retry jobs, diagnostics, usage. Mobile-friendly. Auth via SDK-approved host channel. No credential export.
+The manifest supplies a native panel and status section. A host-managed proxy checks permissions and forwards a fixed list of worker routes with its separate server-side token. Project ID resolution uses the host OpenCode role's session metadata. The panel provides profile, current/historical/upcoming search, provenance, correction, forgetting, queue status, session opt-out and dream review. Worker startup and plugin registration are independent of extension installation, including on shared/external OpenCode. See [OPERATIONS.md](OPERATIONS.md) and the [extension guide](../extension/README.md).
 
 ## MCP
-MCP is an access adapter, not automatic capture. Offer read-only memory.search(query, timeRange, scopes, limit), memory.get(id), memory.history(id), memory.status; write tools memory.remember, memory.correct, memory.forget (explicit confirmation for destructive or ambiguous operations), optional ingest of explicitly authorized turns with source IDs. Owner resolved from authenticated transport, never caller-provided scope alone. MCP gateway adapter is optional and only registered after security tests/approval. Expose least privilege, read-only default for external clients; no secrets in URLs or logs. No direct DB sharing across processes. Local stdio or authenticated streamable HTTP as supported by host; do not assume OpenChamber MCP is itself a plugin host.
+The local stdio adapter exposes `memory_search`, `memory_history` (including the requested fact) and `memory_status`. The worker maps the read token to its owner and by default the personal scope. No admin or writer token is passed to MCP. This is compatible with gateways that start local stdio backends; registration in the live gateway is an operator step after approval.
 
-## API contracts (proposed)
-POST /v1/turns, POST /v1/recall, GET /v1/facts, GET /v1/facts/:id/history, POST /v1/facts, PATCH /v1/facts/:id, POST /v1/forget, GET /v1/status, POST /v1/jobs/import, POST /v1/jobs/consolidate. Versioned JSON schemas, authentication, limits, idempotency, scopes. Admin-only import/consolidation. API returns source IDs, timestamps, status, evidence, relevance; no raw secret material. Health endpoint non-sensitive.
+## Worker API
 
-## Compatibility spike first
-Obtain current versions and public SDK package metadata read-only; inspect event and extension examples. Implement throwaway isolated proof: completed turn -> queue, context hook -> transient recall, one worker with multiple host clients, panel -> scoped status. Record exact versions/commands and failures. No production restart.
+Versioned request validation and authority checks live in `src/worker/api.ts`. `/v1/turns`, `/v1/recall`, `/v1/facts/:id`, `/v1/profile` and `/v1/status` cover capture and query. Admin routes cover correction, forgetting, opt-out, dream jobs and unverified candidate staging. The only unauthenticated endpoint is `/health`.
+
+## Verification
+
+See [MILESTONES.md](MILESTONES.md) for isolated smoke tests, measured recall and outstanding rollout gates.

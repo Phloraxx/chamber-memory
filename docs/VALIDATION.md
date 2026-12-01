@@ -1,5 +1,7 @@
 # Evaluation gates
 
+See [MILESTONES.md](MILESTONES.md) for current measured results and reproducible commands. The real-model and sanitized-history gate below is still open.
+
 Build reproducible fixture corpus first. Ground truth per question includes source IDs, valid dates and expected abstention. Compare automatic retrieval + final response, not only search output. Measure recall@k, exact fact correctness, supersession accuracy, false memories, leakage, provenance, latency, background cost and queue success. Same main model and controlled budgets for comparison; distinguish retrieval failure from model behavior.
 
 ## Required tests

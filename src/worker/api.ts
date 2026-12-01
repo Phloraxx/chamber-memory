@@ -77,7 +77,7 @@ export function memoryApi(
       parsed.data.session &&
       store.optedOut(grant.owner, "opencode", parsed.data.session)
     )
-      return c.json({ matches: [] });
+      return c.json({ matches: [], disabled: true });
     const matches = options?.recall
       ? await options.recall(grant.owner, parsed.data)
       : uniqueMatches(

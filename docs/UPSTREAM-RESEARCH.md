@@ -9,7 +9,7 @@ Re-pin before any implementation depends on a mechanism: upstreams move daily.
 | Project | Repo | Pinned commit (default branch) | Date (UTC) | License | Version |
 | --- | --- | --- | --- | --- | --- |
 | DuskBot | `DuskBotAI/duskbot` (TypeScript) | `2f1885997e0828d35e755435c7e52a0135c103f2` (main) | 2026-12-01 07:53 | **PolyForm Noncommercial 1.0.0** (LICENSE; commercial use requires separate license) | — |
-| Magic Context | `cortexkit/magic-context` (TS + Rust) | `cd1e0c643bb3649d1eb06dddf9c588087a28318c` (master) | 2026-12-01 07:39 | MIT | npm `@cortexkit/opencode-magic-context` **0.49.93** (255 published versions); CLI `@cortexkit/magic-context` 0.49.93 — matches the locally inspected package, so local observations apply to current HEAD |
+| Magic Context | `cortexkit/magic-context` (TS + Rust) | `cd1e0c643bb3649d1eb06dddf9c588087a28318c` (master) | 2026-12-01 07:39 | MIT | npm `@cortexkit/opencode-magic-context` **0.49.93**; CLI `@cortexkit/magic-context` 0.49.93. Treat published/local observations and the pinned source inspection as distinct evidence. |
 | OpenCode Codex Memory | `moritzfl/opencode-codex-memory` (TypeScript) | `95142b8c832b4dd586a322906bd7d9d4380624fd` (main) | 2026-11-29 06:43 | Apache-2.0 | npm `opencode-codex-memory` **0.10.3**; deps `@opencode/client` 2.4.1, `@opencode-ai/plugin` 1.19.6, `isomorphic-git` 1.44.19 |
 | Honcho | `plastic-labs/honcho` (Python/FastAPI) | `c505a2491d1aa6a6207a4517041f09e71eb07cd6` (main) | 2026-11-30 22:57 | **AGPL-3.0** | server **3.7.0** (`pyproject.toml`) |
 | Hindsight | `vectorize-io/hindsight` (Python) | `b96249ee08c298d5951e46e039e3d07bf636d0f0` (main) | 2026-12-01 09:08 | MIT | `hindsight-api` **1.3.0** (`hindsight-api-slim/pyproject.toml`) |
