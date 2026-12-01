@@ -91,8 +91,16 @@ export const reviews = sqliteTable(
     kind: text().notNull(),
     recordedAt: text("recorded_at").notNull(),
   },
-  (row) => [unique().on(row.first, row.second, row.kind)],
+  (row) => [
+    unique().on(row.first, row.second, row.kind),
+    index("dream_reviews_second").on(row.second),
+  ],
 );
+
+export const dreamProgress = sqliteTable("dream_progress", {
+  owner: text().primaryKey(),
+  cursor: integer().notNull(),
+});
 
 export const archiveCandidates = sqliteTable(
   "archive_candidates",

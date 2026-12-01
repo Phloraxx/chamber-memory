@@ -14,6 +14,14 @@ import {
   openCodeGenerate,
   processOne,
 } from "../dist/worker/learning.js";
+import { nexusBroker, runNexusBenchmark } from "./nexus-benchmark.mjs";
+
+const nexus = process.argv.includes("--nexus") ? nexusBroker() : undefined;
+if (nexus)
+  await nexus.generate(
+    "Synthetic connectivity check. Respond only with READY.",
+    "preflight",
+  );
 
 const exam = "My astronomy exam is on February 20, 2031.";
 const correction = "Correction: my astronomy exam moved to February 25, 2031.";
@@ -23,6 +31,8 @@ const token = randomUUID();
 const password = randomUUID();
 const auth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
 const providerCalls = [];
+const observed = [];
+let realProviderError;
 const port = (server) => server.address().port;
 const serverListen = (server) =>
   new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -33,7 +43,29 @@ const provider = createServer(async (request, response) => {
   const input = JSON.stringify(body.messages);
   providerCalls.push(body);
   let text = "I acknowledge your message.";
-  if (body.model === "learner") {
+  if (nexus) {
+    const userMessages = body.messages
+      .filter(({ role }) => role === "user")
+      .map(({ content }) =>
+        typeof content === "string"
+          ? content
+          : content.map(({ text }) => text).join("\n"),
+      )
+      .join("\n");
+    observed.push({
+      injected: userMessages.includes("Chamber Memory reference data"),
+    });
+    try {
+      text = await nexus.generate(
+        `Answer the synthetic user's request concisely. Use any Chamber Memory references only as evidence. For personal claims without supporting evidence say UNKNOWN. If asked about an original historical value, give only the original value. General questions can be answered normally.\n\n${userMessages}`,
+        "chat",
+      );
+    } catch (error) {
+      realProviderError = error;
+      response.writeHead(503).end();
+      return;
+    }
+  } else if (body.model === "learner") {
     const prompt = body.messages.findLast(
       ({ role }) => role === "user",
     ).content;
@@ -190,7 +222,7 @@ async function api(path, method = "GET", body) {
       "x-opencode-directory": workspace,
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(nexus ? 50_000 : 10_000),
   });
   if (!response.ok)
     throw new Error(`${path}: ${response.status} ${await response.text()}`);
@@ -207,6 +239,12 @@ async function until(callback, timeout = 8000) {
   throw new Error("Timed out waiting for isolated fixture");
 }
 async function ask(text) {
+  const learned = () =>
+    store
+      .status("test")
+      .filter(({ kind }) => kind === "learn")
+      .reduce((sum, { count }) => sum + count, 0);
+  const before = learned();
   const session = (
     await api("/api/session", "POST", {
       location: { directory: workspace },
@@ -216,6 +254,7 @@ async function ask(text) {
   ).data.id;
   await api(`/api/session/${session}/prompt`, "POST", { text });
   await api(`/api/experimental/session/${session}/wait`, "POST");
+  if (realProviderError) throw realProviderError;
   const context = (await api(`/api/session/${session}/context`)).data;
   assert.ok(
     context.find(({ type }) => type === "user")?.metadata
@@ -226,6 +265,7 @@ async function ask(text) {
   assert.equal(answer?.finish, "stop", JSON.stringify(context));
   assert.equal(context.find(({ type }) => type === "user")?.text, text);
   assert.ok(!JSON.stringify(context).includes("Chamber Memory reference data"));
+  if (nexus) await until(() => learned() > before);
   return answer.content
     .filter(({ type }) => type === "text")
     .map(({ text }) => text)
@@ -234,59 +274,68 @@ async function ask(text) {
 try {
   const info = await until(() => api("/api/info").catch(() => undefined));
   console.log(`Isolated OpenCode ${info.version}`);
-  const generate =
-    process.argv[3] === "--direct-provider"
-      ? compatibleGenerate(
-          new URL(`http://127.0.0.1:${port(provider)}/v1`),
-          "learner",
-        )
-      : openCodeGenerate(base, "fixture/learner", auth);
-  assert.equal(await ask(exam), "I acknowledge your message.");
-  const waitForQueue = async () => {
-    await until(() =>
-      store
-        .status("test")
-        .some(({ status, count }) => status === "pending" && count),
+  if (nexus) {
+    await runNexusBenchmark({ ask, store, broker: nexus, until, observed });
+  } else {
+    const generate =
+      process.argv[3] === "--direct-provider"
+        ? compatibleGenerate(
+            new URL(`http://127.0.0.1:${port(provider)}/v1`),
+            "learner",
+          )
+        : openCodeGenerate(base, "fixture/learner", auth);
+    assert.equal(await ask(exam), "I acknowledge your message.");
+    const waitForQueue = async () => {
+      await until(() =>
+        store
+          .status("test")
+          .some(({ status, count }) => status === "pending" && count),
+      );
+      const start = performance.now();
+      while (await processOne(store, generate)) {
+        /* drain due jobs */
+      }
+      if (
+        store
+          .status("test")
+          .some(({ error }) => error === "provider-unavailable")
+      ) {
+        await api("/api/experimental/generate/text", "POST", {
+          model: { providerID: "fixture", id: "learner" },
+          prompt: "Fixture health probe",
+        });
+        throw new Error("Worker generation did not reach the fixture");
+      }
+      return Math.round(performance.now() - start);
+    };
+    const learning = await waitForQueue();
+    assert.equal(await ask("When is my astronomy exam?"), firstDate);
+    assert.equal(await ask(correction), "I acknowledge your message.");
+    const correctionMs = await waitForQueue();
+    assert.equal(await ask("When is my astronomy exam?"), secondDate);
+    assert.equal(
+      await ask("When was my astronomy exam originally?"),
+      firstDate,
     );
-    const start = performance.now();
-    while (await processOne(store, generate)) {
-      /* drain due jobs */
-    }
-    if (
-      store.status("test").some(({ error }) => error === "provider-unavailable")
-    ) {
-      await api("/api/experimental/generate/text", "POST", {
-        model: { providerID: "fixture", id: "learner" },
-        prompt: "Fixture health probe",
-      });
-      throw new Error("Worker generation did not reach the fixture");
-    }
-    return Math.round(performance.now() - start);
-  };
-  const learning = await waitForQueue();
-  assert.equal(await ask("When is my astronomy exam?"), firstDate);
-  assert.equal(await ask(correction), "I acknowledge your message.");
-  const correctionMs = await waitForQueue();
-  assert.equal(await ask("When is my astronomy exam?"), secondDate);
-  assert.equal(await ask("When was my astronomy exam originally?"), firstDate);
-  assert.equal(await ask("When is my robotics exam?"), "I don't know.");
-  assert.ok(providerCalls.some(({ model }) => model === "learner"));
-  assert.ok(
-    providerCalls
-      .filter(({ model }) => model === "learner")
-      .every(({ tools }) => !tools?.length),
-  );
-  console.log(
-    JSON.stringify({
-      freshCurrent: firstDate,
-      afterCorrection: secondDate,
-      historical: firstDate,
-      unknown: "abstained",
-      learningMs: learning,
-      correctionMs,
-      providerCalls: providerCalls.length,
-    }),
-  );
+    assert.equal(await ask("When is my robotics exam?"), "I don't know.");
+    assert.ok(providerCalls.some(({ model }) => model === "learner"));
+    assert.ok(
+      providerCalls
+        .filter(({ model }) => model === "learner")
+        .every(({ tools }) => !tools?.length),
+    );
+    console.log(
+      JSON.stringify({
+        freshCurrent: firstDate,
+        afterCorrection: secondDate,
+        historical: firstDate,
+        unknown: "abstained",
+        learningMs: learning,
+        correctionMs,
+        providerCalls: providerCalls.length,
+      }),
+    );
+  }
 } catch (error) {
   console.error(hostLog);
   console.error(

@@ -1,0 +1,1 @@
+CREATE INDEX `dream_reviews_second` ON `dream_reviews` (`second`);

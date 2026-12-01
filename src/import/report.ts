@@ -1,12 +1,21 @@
+import { randomUUID } from "node:crypto";
 import {
-  chmodSync,
   lstatSync,
-  mkdirSync,
   realpathSync,
+  renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import type {
   CandidateLedgerEntry,
   CandidatePlan,
@@ -48,7 +57,12 @@ export type ImportReport = {
   version: 1;
   generatedAt: string;
   mode: "dry-run" | "execute";
-  source: "opencode" | "mnemosyne" | "canonical-facts" | "mixed";
+  source:
+    | "opencode"
+    | "mnemosyne"
+    | "canonical-facts"
+    | "mnemosyne-evidence"
+    | "mixed";
   scopeMap: ScopeMap;
   caps?: Caps;
   plan: {
@@ -73,7 +87,11 @@ export type ReportInput = {
   caps?: Caps;
   submission?: SubmitResult;
   mnemosyne?: { inventory: MnemosyneInventory; candidates: LegacyCandidate[] };
-  canonical?: { plan: CandidatePlan; submission?: CandidateSubmitResult };
+  canonical?: {
+    plan: CandidatePlan;
+    submission?: CandidateSubmitResult;
+    legacyEvidence?: boolean;
+  };
   now?: string;
 };
 
@@ -86,7 +104,10 @@ export function buildReport(input: ReportInput): ImportReport {
   if (input.plan.sessions.length || input.plan.turns.length)
     labels.add("opencode");
   if (input.mnemosyne) labels.add("mnemosyne");
-  if (input.canonical) labels.add("canonical-facts");
+  if (input.canonical)
+    labels.add(
+      input.canonical.legacyEvidence ? "mnemosyne-evidence" : "canonical-facts",
+    );
   const source =
     labels.size === 1 ? [...labels][0] : labels.size > 1 ? "mixed" : "opencode";
   const warnings = [
@@ -97,12 +118,12 @@ export function buildReport(input: ReportInput): ImportReport {
   if (input.mnemosyne) {
     warnings.push(
       "Mnemosyne records are metadata-only candidates: derived facts/instructions/preferences are never enqueued or promoted as user assertions.",
-      "Working/episodic legacy records are evidence-only; importing their content would require a separate approved path.",
+      "Use the separate SQLite snapshot path to stage working/episodic content in quarantine.",
     );
   }
   if (input.canonical) {
     warnings.push(
-      "Canonical facts are unverified candidates only: this importer makes no provider calls and never promotes them into recall, profile or current truth.",
+      "Archive records are unverified candidates only: this importer makes no provider calls and never promotes them into recall or profile.",
       "Candidate body text is not stored in this report; only identifiers, timestamps, scopes, lengths and hashes.",
       "Naive rollback timestamps are treated as UTC (SQLite CURRENT_TIMESTAMP); date-only validity bounds expand to start/end of the UTC day.",
     );
@@ -166,35 +187,47 @@ export function buildReport(input: ReportInput): ImportReport {
   };
 }
 
-/**
- * Writes the report outside the repository, into an existing private
- * directory. The repository and public locations are refused by design.
- */
-export function writePrivateReport(
+export function privateReportPath(
   target: string,
-  report: ImportReport,
   options: { repoRoot: string },
 ): string {
   const repoRoot = realpathSync(options.repoRoot);
   const absolute = resolve(target);
   const parent = dirname(absolute);
-  mkdirSync(parent, { recursive: true, mode: 0o700 });
-  const realParent = realpathSync(parent);
+  let realParent: string;
+  try {
+    realParent = realpathSync(parent);
+  } catch {
+    throw new ImportError(
+      "report-path-refused",
+      "Create a private report directory first",
+    );
+  }
   const inside = relative(repoRoot, realParent);
-  if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside))) {
+  if (
+    inside !== ".." &&
+    !inside.startsWith(`..${sep}`) &&
+    !isAbsolute(inside)
+  ) {
     throw new ImportError(
       "report-path-refused",
       "Report must be written outside the repository",
     );
   }
-  if (statSync(realParent).mode & 0o077) {
+  const dir = statSync(realParent);
+  if (
+    !dir.isDirectory() ||
+    dir.mode & 0o077 ||
+    dir.uid !== process.getuid?.()
+  ) {
     throw new ImportError(
       "report-path-refused",
       "Report directory must be private (mode 0700)",
     );
   }
+  const file = join(realParent, basename(absolute));
   try {
-    const existing = lstatSync(absolute);
+    const existing = lstatSync(file);
     if (existing.isSymbolicLink() || !existing.isFile()) {
       throw new ImportError(
         "report-path-refused",
@@ -205,9 +238,25 @@ export function writePrivateReport(
     if (error instanceof ImportError) throw error;
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  writeFileSync(absolute, `${JSON.stringify(report, null, 2)}\n`, {
-    mode: 0o600,
-  });
-  chmodSync(absolute, 0o600);
-  return absolute;
+  return file;
+}
+
+/** Atomically replace only the report entry, never write through a hard link. */
+export function writePrivateReport(
+  target: string,
+  report: ImportReport,
+  options: { repoRoot: string },
+): string {
+  const file = privateReportPath(target, options);
+  const temporary = join(dirname(file), `.report-${randomUUID()}.tmp`);
+  try {
+    writeFileSync(temporary, `${JSON.stringify(report, null, 2)}\n`, {
+      mode: 0o600,
+      flag: "wx",
+    });
+    renameSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+  return file;
 }

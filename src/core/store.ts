@@ -18,6 +18,7 @@ import {
 } from "./contracts.js";
 import {
   archiveCandidates,
+  dreamProgress,
   evidence,
   facts,
   jobs,
@@ -31,6 +32,22 @@ export type Evidence = Omit<typeof evidence.$inferSelect, "fact">;
 export type Memory = Omit<Fact, "owner"> & { evidence: Evidence[] };
 type Job = typeof jobs.$inferSelect;
 export type Claim = Job & { lease: string; payload: string };
+type DreamWindow = { anchors: Fact[]; candidates: Fact[]; nextCursor: number };
+type DreamPair = {
+  first: string;
+  second: string;
+  kind: "duplicate" | "contradiction";
+};
+function exactDuplicate(a: Fact, b: Fact) {
+  return (
+    a.owner === b.owner &&
+    a.scope === b.scope &&
+    a.category === b.category &&
+    a.text === b.text &&
+    a.eventDate === b.eventDate &&
+    a.standing === b.standing
+  );
+}
 const migrations = fileURLToPath(new URL("../../migrations", import.meta.url));
 const now = () => new Date().toISOString();
 const digest = (...keys: string[]) =>
@@ -38,7 +55,7 @@ const digest = (...keys: string[]) =>
 const projectScope = (project?: string) =>
   project ? `project:${project}` : "personal";
 const stop = new Set(
-  "a about after am an and are as at be been before can correct could date did do does event for from had has have how i in is it me my new next of on or our previously scheduled tell than that the then this to upcoming used was were what when where which who will with would you your".split(
+  "a about after am an and are as at be been before called can correct could date did do does event for from had has have how i in is it me my named new next of on or our prefer previously scheduled tell than that the then this to upcoming used was were what when where which who will with would you your".split(
     " ",
   ),
 );
@@ -170,7 +187,7 @@ export class MemoryStore {
             SELECT 1 FROM jobs AS prior WHERE prior.session = candidate.session AND prior.session != ''
               AND prior.rowid < candidate.rowid AND prior.status IN ('pending', 'running')
           )
-        ORDER BY candidate.kind = 'learn' DESC, candidate.available, candidate.rowid LIMIT 1
+        ORDER BY candidate.available, candidate.rowid LIMIT 1
       )
       RETURNING *
       `)
@@ -330,7 +347,12 @@ export class MemoryStore {
     );
   }
 
-  fact(owner: string, id: string, project?: string): Memory | undefined {
+  fact(
+    owner: string,
+    id: string,
+    project?: string,
+    consolidateAt?: string,
+  ): Memory | undefined {
     const row = this.db.select().from(facts).where(eq(facts.id, id)).get();
     if (
       !row ||
@@ -338,7 +360,7 @@ export class MemoryStore {
       (row.scope !== "personal" && row.scope !== projectScope(project))
     )
       return;
-    return this.withEvidence(row);
+    return this.withEvidence(row, consolidateAt);
   }
 
   history(owner: string, id: string, project?: string): Memory[] {
@@ -359,20 +381,71 @@ export class MemoryStore {
       .map((row) => this.withEvidence(row));
   }
 
-  private withEvidence({ owner: _owner, ...fact }: Fact): Memory {
-    const sources = this.db
-      .select({
-        source: evidence.source,
-        session: evidence.session,
-        message: evidence.message,
-        time: evidence.time,
-        quote: evidence.quote,
-      })
-      .from(evidence)
-      .where(eq(evidence.fact, fact.id))
-      .orderBy(desc(evidence.time))
-      .limit(5)
-      .all();
+  private consolidatedIds(root: string): string[] {
+    const linked = this.sqlite
+      .prepare(`
+      SELECT 1 FROM dream_reviews WHERE (first = ? OR second = ?) AND kind = 'consolidated' LIMIT 1
+    `)
+      .get(root, root);
+    if (!linked) return [root];
+    const rows = this.sqlite
+      .prepare(`
+      WITH RECURSIVE linked(id) AS (
+        VALUES (?)
+        UNION
+        SELECT CASE WHEN r.first = linked.id THEN r.second ELSE r.first END
+        FROM linked JOIN dream_reviews r ON r.first = linked.id OR r.second = linked.id
+        WHERE r.kind = 'consolidated'
+      )
+      SELECT linked.id FROM linked JOIN facts AS f ON f.id = linked.id
+      JOIN facts AS root ON root.id = ? AND root.owner = f.owner AND root.scope = f.scope
+    `)
+      .all(root, root) as { id: string }[];
+    return rows.map(({ id }) => id);
+  }
+
+  private currentConsolidatedRows(root: Fact | Memory) {
+    return this.consolidatedIds(root.id).flatMap((id) => {
+      if (id === root.id) return [];
+      const row = this.db.select().from(facts).where(eq(facts.id, id)).get();
+      return row && !row.validUntil ? [row] : [];
+    });
+  }
+
+  private withEvidence(
+    { owner, ...fact }: Fact,
+    consolidateAt?: string,
+  ): Memory {
+    const linked = consolidateAt
+      ? this.consolidatedIds(fact.id).filter((id) => id !== fact.id)
+      : [];
+    if (!linked.length) {
+      const sources = this.sqlite
+        .prepare(`
+        SELECT source, session, message, time, quote FROM evidence
+        WHERE fact = ? ORDER BY time DESC, source, session, message LIMIT 5
+      `)
+        .all(fact.id) as Evidence[];
+      return { ...fact, evidence: sources };
+    }
+    const sources = this.sqlite
+      .prepare(`
+      SELECT e.source, e.session, e.message, e.time, e.quote
+      FROM json_each(@linked) AS alias JOIN evidence AS e ON e.fact = alias.value
+      JOIN facts AS f ON f.id = e.fact
+      WHERE e.fact = @id
+        OR (e.time <= @at AND f.owner = @owner AND f.scope = @scope AND f.valid_from <= @at
+          AND (f.valid_until IS NULL OR f.valid_until > @at))
+      GROUP BY e.source, e.session, e.message, e.time, e.quote
+      ORDER BY e.time DESC, e.source, e.session, e.message LIMIT 5
+    `)
+      .all({
+        id: fact.id,
+        owner,
+        scope: fact.scope,
+        at: consolidateAt ?? null,
+        linked: JSON.stringify([fact.id, ...linked]),
+      }) as Evidence[];
     return { ...fact, evidence: sources };
   }
 
@@ -402,7 +475,12 @@ export class MemoryStore {
         limit,
       }) as { id: string }[];
     return rows.flatMap(({ id }) => {
-      const fact = this.fact(owner, id, project);
+      const fact = this.fact(
+        owner,
+        id,
+        project,
+        mode === "history" ? undefined : instant,
+      );
       return fact ? [fact] : [];
     });
   }
@@ -479,7 +557,12 @@ export class MemoryStore {
       .sort((a, b) => b.score - a.score)
       .slice(0, request.limit)
       .flatMap(({ id }) => {
-        const fact = this.fact(owner, id, request.project);
+        const fact = this.fact(
+          owner,
+          id,
+          request.project,
+          request.mode === "history" ? undefined : instant,
+        );
         return fact ? [fact] : [];
       });
   }
@@ -589,6 +672,29 @@ export class MemoryStore {
               .get();
             if (last && last.time >= input.time) continue;
           }
+          const aliases =
+            target &&
+            (operation.action === "supersede" || operation.action === "end")
+              ? this.currentConsolidatedRows(target)
+              : [];
+          if (
+            aliases.some((alias) => {
+              if (alias.validFrom >= input.time) return true;
+              return Boolean(
+                tx
+                  .select({ time: evidence.time })
+                  .from(evidence)
+                  .where(
+                    and(
+                      eq(evidence.fact, alias.id),
+                      sql`${evidence.time} >= ${input.time}`,
+                    ),
+                  )
+                  .get(),
+              );
+            })
+          )
+            continue;
           const subject =
             operation.action === "repeat" || operation.action === "end"
               ? target
@@ -687,10 +793,12 @@ export class MemoryStore {
             target &&
             (operation.action === "supersede" || operation.action === "end")
           ) {
-            tx.update(facts)
-              .set({ validUntil: input.time })
-              .where(eq(facts.id, target.id))
-              .run();
+            for (const row of [target, ...aliases]) {
+              tx.update(facts)
+                .set({ validUntil: input.time })
+                .where(eq(facts.id, row.id))
+                .run();
+            }
           }
           tx.insert(evidence)
             .values({
@@ -727,16 +835,27 @@ export class MemoryStore {
       (tx) => {
         const root = this.fact(owner, id, project);
         if (!root) return false;
-        const rows = this.history(owner, id, project);
-        const blocked = [digest("topic", owner, root.scope, root.key)];
-        for (const row of rows) {
+        const rows = new Map(
+          this.history(owner, id, project).map((row) => [row.id, row]),
+        );
+        // Follow confirmed exact links from any version, including ended aliases.
+        for (const row of rows.values()) {
+          for (const linked of this.consolidatedIds(row.id)) {
+            if (rows.has(linked)) continue;
+            for (const version of this.history(owner, linked, project))
+              rows.set(version.id, version);
+          }
+        }
+        const blocked = new Set<string>();
+        for (const row of rows.values()) {
+          blocked.add(digest("topic", owner, row.scope, row.key));
           // Read all evidence here; presentation limits must not limit deletion.
           for (const source of tx
             .select()
             .from(evidence)
             .where(eq(evidence.fact, row.id))
             .all()) {
-            blocked.push(
+            blocked.add(
               digest(
                 "turn",
                 owner,
@@ -754,15 +873,8 @@ export class MemoryStore {
             .run();
           tx.delete(jobs).where(eq(jobs.id, key)).run();
         }
-        tx.delete(facts)
-          .where(
-            and(
-              eq(facts.owner, owner),
-              eq(facts.scope, root.scope),
-              eq(facts.key, root.key),
-            ),
-          )
-          .run();
+        for (const id of rows.keys())
+          tx.delete(facts).where(eq(facts.id, id)).run();
         return true;
       },
       { behavior: "immediate" },
@@ -786,10 +898,12 @@ export class MemoryStore {
         if (input.text === root.text && eventDate === root.eventDate)
           return { fact: root };
         const id = randomUUID();
-        tx.update(facts)
-          .set({ validUntil: when })
-          .where(eq(facts.id, root.id))
-          .run();
+        for (const row of [root, ...this.currentConsolidatedRows(root)]) {
+          tx.update(facts)
+            .set({ validUntil: when })
+            .where(eq(facts.id, row.id))
+            .run();
+        }
         const { evidence: _sources, ...version } = root;
         tx.insert(facts)
           .values({
@@ -914,20 +1028,72 @@ export class MemoryStore {
     );
   }
 
-  dreamCandidates(owner: string): Fact[] {
-    return this.db
-      .select()
-      .from(facts)
-      .where(and(eq(facts.owner, owner), isNull(facts.validUntil)))
-      .orderBy(desc(facts.recordedAt), asc(facts.id))
-      .limit(75)
-      .all();
+  hasDreamFacts(owner: string) {
+    return Boolean(
+      this.sqlite
+        .prepare(`
+      SELECT 1 FROM facts WHERE owner = ? AND valid_until IS NULL LIMIT 1 OFFSET 1
+    `)
+        .get(owner),
+    );
+  }
+
+  dreamCandidates(owner: string): DreamWindow {
+    const cursor =
+      this.db
+        .select()
+        .from(dreamProgress)
+        .where(eq(dreamProgress.owner, owner))
+        .get()?.cursor ?? 0;
+    const scan = this.sqlite.prepare(`
+      SELECT rowid, id FROM facts
+      WHERE owner = ? AND rowid > ? AND valid_until IS NULL
+      ORDER BY rowid LIMIT 17
+    `);
+    let rows = scan.all(owner, cursor) as { rowid: number; id: string }[];
+    if (!rows.length && cursor) rows = scan.all(owner, 0) as typeof rows;
+    const ids = rows.slice(0, 16);
+    const anchors = ids.flatMap(({ id }) => {
+      const row = this.db.select().from(facts).where(eq(facts.id, id)).get();
+      return row ? [row] : [];
+    });
+    const candidates = new Map(anchors.map((fact) => [fact.id, fact]));
+    const neighbors = this.sqlite.prepare(`
+      SELECT f.id FROM facts_fts JOIN facts f ON f.rowid = facts_fts.rowid
+      WHERE facts_fts MATCH @match AND f.owner = @owner AND f.scope = @scope
+        AND f.category = @category AND f.valid_until IS NULL AND f.id != @id
+      ORDER BY (f.text = @text) DESC, bm25(facts_fts, 2, 1), f.id LIMIT 2
+    `);
+    for (const anchor of anchors) {
+      const terms = searchTerms(`${anchor.key} ${anchor.text}`).filter(
+        (term) => !generic.has(term) && !/^\d+$/u.test(term),
+      );
+      if (!terms.length) continue;
+      const matches = neighbors.all({
+        match: terms.map((word) => `"${word}"`).join(" OR "),
+        owner,
+        scope: anchor.scope,
+        category: anchor.category,
+        id: anchor.id,
+        text: anchor.text,
+      }) as { id: string }[];
+      for (const { id } of matches) {
+        if (candidates.has(id)) continue;
+        const row = this.db.select().from(facts).where(eq(facts.id, id)).get();
+        if (row) candidates.set(id, row);
+      }
+    }
+    return {
+      anchors,
+      candidates: [...candidates.values()],
+      nextCursor: rows.length > ids.length ? (ids.at(-1)?.rowid ?? 0) : 0,
+    };
   }
 
   finishDream(
     claim: Claim,
-    candidates: Fact[],
-    proposals: { first: string; second: string; kind: string }[],
+    window: DreamWindow,
+    proposals: DreamPair[],
     clock = Date.now(),
   ) {
     return this.db.transaction(
@@ -940,13 +1106,26 @@ export class MemoryStore {
           job.expires <= clock
         )
           return;
-        const snapshot = new Map(candidates.map((fact) => [fact.id, fact]));
-        for (const operation of proposals) {
+        const snapshot = new Set(window.candidates.map((fact) => fact.id));
+        const anchors = new Set(window.anchors.map((fact) => fact.id));
+        const operations: DreamPair[] = [...proposals];
+        for (const a of window.anchors) {
+          for (const b of window.candidates) {
+            if (a.id !== b.id && exactDuplicate(a, b))
+              operations.push({ first: a.id, second: b.id, kind: "duplicate" });
+          }
+        }
+        for (const operation of operations) {
           const [first, second] = [
             operation.first,
             operation.second,
           ].sort() as [string, string];
-          if (first === second || !snapshot.has(first) || !snapshot.has(second))
+          if (
+            first === second ||
+            !snapshot.has(first) ||
+            !snapshot.has(second) ||
+            (!anchors.has(first) && !anchors.has(second))
+          )
             continue;
           const a = tx.select().from(facts).where(eq(facts.id, first)).get();
           const b = tx.select().from(facts).where(eq(facts.id, second)).get();
@@ -961,17 +1140,26 @@ export class MemoryStore {
             b.validUntil
           )
             continue;
+          const exact = exactDuplicate(a, b);
+          if (exact && operation.kind === "contradiction") continue;
           tx.insert(reviews)
             .values({
               id: randomUUID(),
               first,
               second,
-              kind: operation.kind,
+              kind: exact ? "consolidated" : operation.kind,
               recordedAt: new Date(clock).toISOString(),
             })
             .onConflictDoNothing()
             .run();
         }
+        tx.insert(dreamProgress)
+          .values({ owner: job.owner, cursor: window.nextCursor })
+          .onConflictDoUpdate({
+            target: dreamProgress.owner,
+            set: { cursor: window.nextCursor },
+          })
+          .run();
         tx.update(jobs)
           .set({
             status: "done",

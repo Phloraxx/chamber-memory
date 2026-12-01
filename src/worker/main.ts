@@ -150,7 +150,8 @@ const timer = setInterval(() => {
   if (
     consolidate &&
     date.getUTCHours() >= config.CHAMBER_MEMORY_DREAM_HOUR_UTC &&
-    day !== lastDreamDay
+    day !== lastDreamDay &&
+    store.hasDreamFacts(owner)
   ) {
     store.enqueueDream(owner, day);
     lastDreamDay = day;

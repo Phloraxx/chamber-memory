@@ -22,3 +22,9 @@ Accepted initial product direction (subject to evidence):
 - **Dependencies:** runtime versions pinned in `package.json` and `pnpm-lock.yaml`. Drizzle and Hono are Apache-2.0/MIT respectively; `better-sqlite3`, MCP SDK, ONNX Runtime and the upstream BGE model are MIT; Transformers.js is Apache-2.0. The optional local model is loaded only from verified files. No Dusk or AGPL source was copied.
 
 Unverified: real provider quality/cost, native installation and Magic Context coexistence on live hosts, reconnect of missed source deletes, full historical consent/migration and multilingual semantic recall. These remain cutover gates.
+
+## 2026-12-01 — Rollout gate
+
+- Dreamer advances a durable per-owner scan cursor in the job-completion transaction. Each daily job has a bounded same-scope work set; newer learning cannot indefinitely occupy every claim slot. Exact matching assertions can share evidence without losing source records or versions. Confirmed equivalent records follow an explicit correction, retraction or Forget together. Semantic contradictions and paraphrase duplicates remain review suggestions.
+- The installed MCP gateway accepts HTTP URLs only. The worker exposes a stateless read-only MCP route on loopback, reusing the stdio tool definitions and the worker's existing read-token scope checks. Its backend bearer is separate from the gateway client's token. A shared gateway deployment requires approval of the authenticated client audience and a separate activation window.
+- Legacy working and episodic rows are read only from immutable static SQLite backups. Missing author provenance prevents automatic trust; explicit quarantine scope and a stable archive namespace permit staging without provider calls or visibility in recall.

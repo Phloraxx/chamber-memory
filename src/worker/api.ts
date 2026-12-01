@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -11,6 +12,7 @@ import {
   turn,
 } from "../core/contracts.js";
 import type { Memory, MemoryStore } from "../core/store.js";
+import { memoryMcp } from "../mcp/tools.js";
 import { uniqueMatches } from "./embedding.js";
 
 type Grant = {
@@ -52,6 +54,42 @@ export function memoryApi(
     return next();
   });
   app.use("/v1/*", bodyLimit({ maxSize: 64_000 }));
+  const readers = credentials.filter(({ grant }) => grant.access === "read");
+  if (readers.length) {
+    app.use("/mcp", async (c, next) => {
+      if (c.req.header("origin")) return c.body(null, 403);
+      const incoming = hash(c.req.header("authorization") ?? "");
+      if (!readers.some(({ digest }) => timingSafeEqual(digest, incoming)))
+        return c.body(null, 401);
+      c.header("Cache-Control", "no-store");
+      return next();
+    });
+    app.use("/mcp", bodyLimit({ maxSize: 64_000 }));
+    app.all("/mcp", async (c) => {
+      if (c.req.method !== "POST") return c.body(null, 405, { Allow: "POST" });
+      const transport = new WebStandardStreamableHTTPServerTransport({
+        enableJsonResponse: true,
+      });
+      const mcp = memoryMcp(async (path, body) => {
+        const result = await app.request(`/v1/${path}`, {
+          method: body === undefined ? "GET" : "POST",
+          headers: {
+            Authorization: c.req.header("authorization") ?? "",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        });
+        if (!result.ok) throw new Error("Memory unavailable");
+        return result.json();
+      });
+      await mcp.connect(transport);
+      try {
+        return await transport.handleRequest(c.req.raw);
+      } finally {
+        await mcp.close();
+      }
+    });
+  }
   app.post("/v1/turns", async (c) => {
     const grant = c.get("grant");
     if (grant.access === "read") return c.json({ error: "forbidden" }, 403);

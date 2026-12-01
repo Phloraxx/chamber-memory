@@ -430,7 +430,82 @@ test("dreams record same-scope, existing-version review suggestions without rewr
     }),
   );
   expect(store.dreamReviews(owner)).toHaveLength(1);
-  expect(store.recall(owner, { text: "astronomy exam" })).toHaveLength(2);
+  expect(store.dreamReviews(owner)[0]).toMatchObject({ kind: "consolidated" });
+  const matches = store.recall(owner, { text: "astronomy exam" });
+  expect(matches).toHaveLength(2);
+  expect(matches[0]?.evidence.map(({ message }) => message).sort()).toEqual([
+    "message-original",
+    "similar",
+  ]);
+  expect(store.fact(owner, alias.id)?.evidence).toHaveLength(1);
+
+  const edited = turn({ message: "corrected", text: correction, time: second });
+  const target = matches.find(({ key }) => key === "astronomy.exam");
+  expect(target).toBeDefined();
+  expect(learn(edited, event(edited, target))).toBe(1);
+  const [current] = store.recall(owner, { text: "astronomy exam" });
+  expect(current?.eventDate).toBe("2031-02-25");
+  expect(store.recall(owner, { text: "astronomy exam" })).toHaveLength(1);
+  expect(store.fact(owner, alias.id)?.validUntil).toBe(second);
+  expect(store.forget(owner, current?.id ?? "")).toBe(true);
+  expect(
+    store.recall(owner, { text: "astronomy exam", mode: "history" }),
+  ).toEqual([]);
+});
+
+test("dreams rotate beyond the first bounded window and record semantic conflict without choosing a winner", async () => {
+  for (let index = 0; index < 18; index++) {
+    const input = turn({
+      session: `source-${index}`,
+      message: `message-${index}`,
+      text:
+        index >= 16
+          ? `The orchid exhibition opens on 2031-04-${index}.`
+          : `I labeled specimen ${index} in my copper catalog.`,
+    });
+    expect(
+      learn(input, {
+        operations: [
+          {
+            action: "add",
+            key: `fixture.item-${index}`,
+            scope: "personal",
+            text: input.text,
+            quote: input.text,
+            category: index >= 16 ? "event" : "personal",
+            ...(index >= 16 ? { eventDate: `2031-04-${index}` } : {}),
+          },
+        ],
+      }),
+    ).toBe(1);
+  }
+  const upcoming = store.recall(owner, { text: "orchid exhibition" });
+  expect(upcoming).toHaveLength(2);
+  expect(store.enqueueDream(owner, "2030-01-01")).toBe(true);
+  const firstReview = vi.fn(async () => '{"pairs":[]}');
+  await processOne(store, vi.fn(), firstReview);
+  expect(firstReview.mock.calls).toHaveLength(1);
+  expect(
+    store
+      .dreamCandidates(owner)
+      .anchors.map(({ id }) => id)
+      .sort(),
+  ).toEqual(upcoming.map(({ id }) => id).sort());
+  expect(store.enqueueDream(owner, "2030-01-02")).toBe(true);
+  await processOne(store, vi.fn(), async () =>
+    JSON.stringify({
+      pairs: [
+        {
+          first: upcoming[0]?.id,
+          second: upcoming[1]?.id,
+          kind: "contradiction",
+        },
+      ],
+    }),
+  );
+  expect(store.dreamReviews(owner)[0]).toMatchObject({ kind: "contradiction" });
+  expect(store.recall(owner, { text: "orchid exhibition" })).toHaveLength(2);
+  expect(store.dreamCandidates(owner).anchors).toHaveLength(16);
 });
 
 test("local hybrid candidates must have a distinctive lexical anchor as well as cosine", async () => {

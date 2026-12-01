@@ -1,10 +1,13 @@
 // Run after pnpm build; uses a real stdio MCP client and an isolated worker API.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { resolve } from "node:path";
 import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { MemoryStore } from "../dist/core/store.js";
 import { memoryApi } from "../dist/worker/api.js";
 
@@ -44,6 +47,7 @@ const worker = await new Promise((done) => {
   );
 });
 const client = new Client({ name: "memory-smoke", version: "0.1.0" });
+const httpClient = new Client({ name: "memory-http-smoke", version: "0.1.0" });
 try {
   await client.connect(
     new StdioClientTransport({
@@ -78,7 +82,68 @@ try {
   console.log(
     "MCP stdio: three read-only tools, evidence returned, unauthorized project denied",
   );
+  const url = new URL("/mcp", `http://127.0.0.1:${worker.address().port}`);
+  assert.equal((await fetch(url, { method: "POST" })).status, 401);
+  const headers = { Authorization: `Bearer ${token}` };
+  assert.equal(
+    (
+      await fetch(url, {
+        method: "POST",
+        headers: { ...headers, Origin: "https://example.invalid" },
+      })
+    ).status,
+    403,
+  );
+  await httpClient.connect(
+    new StreamableHTTPClientTransport(url, { requestInit: { headers } }),
+  );
+  assert.deepEqual((await httpClient.listTools()).tools, tools);
+  const httpResult = await httpClient.callTool({
+    name: "memory_search",
+    arguments: { text: "violin teacher" },
+  });
+  assert.deepEqual(httpResult, result);
+  console.log(
+    "MCP Streamable HTTP: same tools and evidence, anonymous/browser requests denied",
+  );
+  if (process.argv.includes("--gateway")) {
+    const gateway = spawn(
+      "docker",
+      [
+        "run",
+        "--rm",
+        "--network",
+        "host",
+        "--entrypoint",
+        "python",
+        "-i",
+        "-e",
+        "CHAMBER_FIXTURE_URL",
+        "-e",
+        "CHAMBER_FIXTURE_TOKEN",
+        process.env.CHAMBER_BENCH_GATEWAY_IMAGE ?? "local/mcp-gateway:arm",
+        "-",
+      ],
+      {
+        env: {
+          ...process.env,
+          CHAMBER_FIXTURE_URL: url.toString(),
+          CHAMBER_FIXTURE_TOKEN: token,
+        },
+        stdio: ["pipe", "inherit", "inherit"],
+      },
+    );
+    createReadStream(new URL("./gateway-fixture.py", import.meta.url)).pipe(
+      gateway.stdin,
+    );
+    const result = await new Promise((done, fail) => {
+      gateway.once("error", fail);
+      gateway.once("close", done);
+    });
+    assert.equal(result, 0);
+  }
 } finally {
+  await httpClient.close();
   await client.close();
   worker.close();
   store.close();

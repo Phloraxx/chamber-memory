@@ -9,12 +9,17 @@ import {
   planCandidateImport,
   submitCandidates,
 } from "./canonical.js";
+import { legacyQuarantineOwner, readLegacyEvidence } from "./legacy-sqlite.js";
 import {
   buildLegacyCandidates,
   classifyMnemosyneCatalog,
 } from "./mnemosyne.js";
 import { parseExportFile, planImport, submitPlan } from "./opencode.js";
-import { buildReport, writePrivateReport } from "./report.js";
+import {
+  buildReport,
+  privateReportPath,
+  writePrivateReport,
+} from "./report.js";
 import { type Caps, ImportError, limits, type ScopeMap } from "./schema.js";
 
 const scopeMapSchema = z.record(
@@ -34,6 +39,8 @@ const usage = `Chamber Memory historical import (dry-run by default)
     --max-candidates 100 --max-chars 200000 --report out.json
   node dist/import/cli.js --mnemosyne-catalog catalog.json \\
     [--mnemosyne-candidates candidates.json] --report out.json
+  node dist/import/cli.js --mnemosyne-evidence-db backup.db \\
+    --legacy-archive-id snapshot-name --legacy-project archive-quarantine --report out.json
 
 Options:
   --export <path>              OpenCode 2.3.2 SessionTransferData export (repeatable)
@@ -49,6 +56,9 @@ Options:
   --max-sessions <n>           Session cap (hard limit ${limits.maxSessionsPerRun})
   --mnemosyne-catalog <path>   Metadata-only table inventory (no row content)
   --mnemosyne-candidates <path> Metadata-only legacy candidates (advisory, never promoted)
+  --mnemosyne-evidence-db <path> Static SQLite backup: working/episodic rows only
+  --legacy-archive-id <id>     Stable, distinct namespace per authorized backup family
+  --legacy-project <id>        Explicit private quarantine scope for unverified rows
 
 Live turns use CHAMBER_MEMORY_TOKEN; canonical candidates use
 CHAMBER_MEMORY_ADMIN_TOKEN. Both require a loopback CHAMBER_MEMORY_URL and --report.
@@ -134,6 +144,9 @@ export async function runCli(
         "max-sessions": { type: "string" },
         "mnemosyne-catalog": { type: "string" },
         "mnemosyne-candidates": { type: "string" },
+        "mnemosyne-evidence-db": { type: "string" },
+        "legacy-archive-id": { type: "string" },
+        "legacy-project": { type: "string" },
         "canonical-facts": { type: "string" },
         "owner-scopes": { type: "string" },
         "max-candidates": { type: "string" },
@@ -157,26 +170,38 @@ export async function runCli(
     const exportPaths = list(values.export);
     const canonicalPath = values["canonical-facts"];
     const hasCanonical = typeof canonicalPath === "string";
+    const evidencePath = values["mnemosyne-evidence-db"];
+    const hasEvidence = typeof evidencePath === "string";
+    const hasCandidates = hasCanonical || hasEvidence;
     const mode = values.execute === true ? "execute" : "dry-run";
+    const reportOptions = {
+      repoRoot: options.repoRoot ?? resolve(process.cwd()),
+    };
     if (mode === "execute" && values.approve !== true) {
       throw new ImportError(
         "approval-required",
         "Live import requires explicit approval for this run",
       );
     }
-    if (mode === "execute" && exportPaths.length === 0 && !hasCanonical) {
+    if (hasEvidence && (hasCanonical || exportPaths.length)) {
       throw new ImportError(
         "invalid-options",
-        "Live import needs --export or --canonical-facts",
+        "Run the legacy SQLite evidence import in its own batch",
+      );
+    }
+    if (mode === "execute" && exportPaths.length === 0 && !hasCandidates) {
+      throw new ImportError(
+        "invalid-options",
+        "Live import needs --export, --canonical-facts or --mnemosyne-evidence-db",
       );
     }
     if (
-      (mode === "execute" || hasCanonical) &&
+      (mode === "execute" || hasCandidates) &&
       typeof values.report !== "string"
     ) {
       throw new ImportError(
         "invalid-options",
-        "Live and canonical imports require --report for an auditable artifact",
+        "Live and legacy imports require --report for an auditable artifact",
       );
     }
     if (hasCanonical && typeof values["owner-scopes"] !== "string") {
@@ -185,6 +210,10 @@ export async function runCli(
         "Canonical facts require --owner-scopes with an explicit owner mapping",
       );
     }
+    const reportTarget =
+      typeof values.report === "string"
+        ? privateReportPath(values.report, reportOptions)
+        : undefined;
     if (
       typeof values["mnemosyne-candidates"] === "string" &&
       typeof values.report !== "string"
@@ -227,6 +256,7 @@ export async function runCli(
     });
 
     let candidatePlan: ReturnType<typeof planCandidateImport> | undefined;
+    const maxCandidates = integer(values["max-candidates"], "max-candidates");
     if (typeof canonicalPath === "string") {
       const records = parseCanonicalFacts(
         readJson(canonicalPath, "invalid-canonical-facts"),
@@ -234,11 +264,30 @@ export async function runCli(
       const ownerScopes = parseOwnerScopes(
         readJson(String(values["owner-scopes"]), "invalid-owner-map"),
       );
-      const maxCandidates = integer(values["max-candidates"], "max-candidates");
       candidatePlan = planCandidateImport(records, {
         ownerScopes,
         ...(maxCandidates ? { maxCandidates } : {}),
       });
+    }
+    if (hasEvidence) {
+      const archiveId = values["legacy-archive-id"];
+      const project = values["legacy-project"];
+      if (typeof archiveId !== "string" || typeof project !== "string") {
+        throw new ImportError(
+          "invalid-options",
+          "Legacy evidence requires --legacy-archive-id and --legacy-project",
+        );
+      }
+      const ownerScopes = parseOwnerScopes({
+        [legacyQuarantineOwner]: { scope: "project", project },
+      });
+      candidatePlan = planCandidateImport(
+        readLegacyEvidence(evidencePath, archiveId),
+        {
+          ownerScopes,
+          maxCandidates,
+        },
+      );
     }
 
     const catalogPath = values["mnemosyne-catalog"];
@@ -293,15 +342,11 @@ export async function runCli(
           caps,
         });
       }
-      if (candidatePlan && candidatePlan.candidates.length > 0) {
-        const maxCandidates = integer(
-          values["max-candidates"],
-          "max-candidates",
-        );
+      if (candidatePlan) {
         if (!maxCandidates || !maxChars) {
           throw new ImportError(
             "caps-required",
-            "Live canonical import requires --max-candidates and --max-chars",
+            "Live candidate import requires --max-candidates and --max-chars",
           );
         }
         candidateCaps = { maxCandidates, maxChars };
@@ -325,6 +370,7 @@ export async function runCli(
         ? {
             canonical: {
               plan: candidatePlan,
+              ...(hasEvidence ? { legacyEvidence: true } : {}),
               ...(candidateSubmission
                 ? { submission: candidateSubmission }
                 : {}),
@@ -332,12 +378,9 @@ export async function runCli(
           }
         : {}),
     });
-    const reportPath =
-      typeof values.report === "string"
-        ? writePrivateReport(values.report, report, {
-            repoRoot: options.repoRoot ?? resolve(process.cwd()),
-          })
-        : undefined;
+    const reportPath = reportTarget
+      ? writePrivateReport(reportTarget, report, reportOptions)
+      : undefined;
 
     out(
       JSON.stringify(

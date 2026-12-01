@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { turn } from "../src/core/contracts.js";
 import { MemoryStore } from "../src/core/store.js";
@@ -82,6 +83,67 @@ function tempDir() {
   tempDirs.push(dir);
   return dir;
 }
+
+it("stages working and episodic SQLite evidence in quarantine with no provider path or row body in its report", async () => {
+  const directory = tempDir();
+  const path = join(directory, "snapshot.db");
+  const report = join(directory, "report.json");
+  const db = new DatabaseSync(path);
+  for (const table of ["working_memory", "episodic_memory"]) {
+    db.exec(
+      `CREATE TABLE ${table} (id TEXT, content TEXT, timestamp TEXT, created_at TEXT, valid_until TEXT)`,
+    );
+    const insert = db.prepare(`INSERT INTO ${table} VALUES (?, ?, ?, ?, NULL)`);
+    insert.run("row-one", sentence, "2026-11-20 10:00:00", null);
+    insert.run(
+      "row-two",
+      `${"x".repeat(10)}${" ".repeat(2003)}long hidden suffix`,
+      "2026-11-20 10:00:00",
+      null,
+    );
+  }
+  db.close();
+  const before = readFileSync(path);
+  const logs: string[] = [];
+  const args = [
+    "--mnemosyne-evidence-db",
+    path,
+    "--legacy-project",
+    "legacy-quarantine",
+    "--legacy-archive-id",
+    "backup-one",
+    "--report",
+    report,
+  ];
+  expect(await runCli(args, {}, { stdout: (line) => logs.push(line) })).toBe(0);
+  const body = readFileSync(report, "utf8");
+  expect(JSON.parse(body)).toMatchObject({
+    mode: "dry-run",
+    source: "mnemosyne-evidence",
+    canonical: {
+      counts: { records: 4, eligible: 2 },
+      byReason: { "too-long": 2 },
+    },
+  });
+  expect(JSON.parse(body).canonical.candidates).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        originalId: "backup-one/working_memory/row-one",
+        project: "legacy-quarantine",
+      }),
+      expect.objectContaining({
+        originalId: "backup-one/episodic_memory/row-one",
+        project: "legacy-quarantine",
+      }),
+    ]),
+  );
+  expect(body + logs.join("")).not.toContain(sentence);
+  expect(readFileSync(path)).toEqual(before);
+  writeFileSync(`${path}-wal`, "nonempty");
+  expect(await runCli(args, {}, { stdout: () => {}, stderr: () => {} })).toBe(
+    2,
+  );
+});
 
 it("backfills 320 fixture sessions in capped batches, resumes after reopening the queue, and replays cleanly", async () => {
   const source = Array.from({ length: 320 }, (_, index) =>

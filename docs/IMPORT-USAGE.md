@@ -198,9 +198,23 @@ The request is strict (no extra fields). The client expects `200` with `{ "accep
 
 Dry-run report content: type/format verification, candidate metadata (IDs, version, owner, scope, category, timestamps, length, hash), and the skip ledger. Candidate `text` is never written to the report or stdout. Canonical runs always require `--report`.
 
+## Working and episodic evidence from a static Mnemosyne backup
+
+Use a trusted offline SQLite backup with both legacy tables and no nonempty WAL. The reader opens it in SQLite immutable/read-only mode, scans at most 5,000 rows, and only reads the original row ID, capped content, timestamp/creation time and optional validity end. The original ID is namespaced as `<archive-id>/<table>/<id>`; use the same archive ID for retries, and a different ID for an unrelated source. The backup metadata does not prove which rows were authored by the user. A distinct private quarantine project is mandatory; the import never enqueues evidence for learning or promotes it into search, chat, profile or MCP.
+
+```sh
+node dist/import/cli.js \
+  --mnemosyne-evidence-db "$BACKUP_DB" \
+  --legacy-archive-id personal-rollback \
+  --legacy-project legacy-quarantine \
+  --report "$PRIVATE_REPORT_DIR/legacy-dry-run.json"
+```
+
+The report uses `source: "mnemosyne-evidence"` and the same candidate report section as the canonical importer. For an explicitly approved staging batch, add `--execute --approve --max-candidates <cap> --max-chars <cap>` and configure the loopback worker admin token. The report directory must already be private. Review scope and candidate counts before executing; use the private quarantine project when listing staged candidates. Any shared backup requires separate authorization. This adapter does not reconstruct original conversations from working/episodic notes.
+
 ## Honest limitations
 
-1. **Legacy working/episodic recovery is inventory-only.** Recovering that evidence requires an approved content-aware adapter. Canonical Mnemosyne records have a separate staging path described above.
+1. **Other Mnemosyne tables remain inventory-only.** Gists, graph records, generic `memories`, media and operational rows are not evidence of user authorship; there is no automatic promotion from any legacy table.
 2. **Canonical candidates stay unverified.** `canonical-facts.json` bodies become unverified candidates. Review them with the admin-only `GET /v1/import/candidates` (optional `project`), and remove a staged version with `POST /v1/import/drop-candidate` (`id`, optional `project`, `confirm: true`). An operator can stage other authorized archives through the same candidate API using `archive: "authorized"` and source-stable IDs; the CLI mapping above is specific to Mnemosyne. Candidates are unavailable to chat, profile, learning and MCP.
 3. **User turns only.** Assistant text, tool output, attachments, summaries and synthetic/system messages are not learned from. Long or secret-bearing turns are dropped, not truncated or redacted.
 4. **No model-cost estimate.** Caps bound what is enqueued or submitted, not what the worker later spends on extraction. Run a small synthetic pilot first, then a sanitized real sample, and watch worker usage. Canonical candidate submission itself makes no provider calls.

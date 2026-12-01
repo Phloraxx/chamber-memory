@@ -21,7 +21,7 @@ Create a private configuration directory, and put worker variables in a `0600` e
 | `CHAMBER_MEMORY_DB` | Defaults to `~/.local/state/chamber-memory/memory.db`; parent must be private. |
 | `CHAMBER_MEMORY_OWNER` | Owner bound to the configured credentials, default `local`. Use one worker/store per owner when operating for multiple people. |
 | `CHAMBER_MEMORY_MODEL` | Learner model ID; required and separate from the active chat selection. |
-| `CHAMBER_MEMORY_DREAM_MODEL` | Optional consolidation model. With this set, one daily review is due at or after `CHAMBER_MEMORY_DREAM_HOUR_UTC` (default 03). |
+| `CHAMBER_MEMORY_DREAM_MODEL` | Optional consolidation model. Once at least two live facts exist, one bounded review becomes due daily at or after `CHAMBER_MEMORY_DREAM_HOUR_UTC` (default 03). |
 | `CHAMBER_MEMORY_QUIET_MS` | Default 120000. Six pending new turns release the quiet-period delay. |
 | `CHAMBER_MEMORY_DAILY_CALLS` | Maximum learner request attempts per UTC day, default 150. The dream job is capped separately. Waiting jobs resume after the UTC day rolls over. |
 
@@ -63,7 +63,9 @@ Capture handles marked, successfully answered root conversations. It scans the l
 
 Follow [the extension install guide](../extension/README.md) for the native panel, status section, and separate private admin token file. The panel gets the current project ID through the host's approved OpenCode role, without access to the worker's database. Register the server plugin separately for shared/external OpenCode; the extension does not install a competing worker.
 
-Run `node /absolute/path/to/chamber-memory/dist/mcp/main.js` as a local **stdio** backend. Pass its own `CHAMBER_MEMORY_READ_TOKEN` and optional `CHAMBER_MEMORY_URL` in the gateway's protected environment. Tools are `memory_search`, `memory_history` and `memory_status`. No writes or unrestricted project selection. Add a configured backend to the gateway only after approval; no public MCP port is opened.
+For a local client that supports **stdio**, run `node /absolute/path/to/chamber-memory/dist/mcp/main.js` with its read token and optional `CHAMBER_MEMORY_URL`. The worker also exposes **Streamable HTTP** at `/mcp` on the same loopback listener when a distinct read token is configured. HTTP accepts the read token only, and rejects browser Origin headers. Both transports expose `memory_search`, `memory_history` and `memory_status` with the same worker scope enforcement.
+
+The installed gateway accepts upstream URLs, not stdio commands. Its disposable-image check is `node tests/mcp-smoke.mjs --gateway`. Do not register personal memory on the existing gateway until its authenticated client audience has been approved. See [ROLLOUT.md](ROLLOUT.md) for the network and maintenance gates.
 
 ## Offline embeddings (optional)
 
