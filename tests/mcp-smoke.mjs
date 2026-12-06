@@ -61,6 +61,7 @@ try {
   );
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(({ name }) => name).sort(), [
+    "memory_brief",
     "memory_history",
     "memory_search",
     "memory_status",

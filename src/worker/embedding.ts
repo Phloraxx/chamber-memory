@@ -78,6 +78,37 @@ export function uniqueMatches(results: Memory[], historical = false) {
   });
 }
 
+export function fuseRrf(
+  lexical: Memory[],
+  dense: Memory[],
+  limit: number,
+  historical = false,
+  k = 60,
+): Memory[] {
+  const keyOf = (memory: Memory) =>
+    JSON.stringify(
+      historical
+        ? [...sameFact(memory), memory.validFrom, memory.validUntil]
+        : sameFact(memory),
+    );
+  const scores = new Map<string, { memory: Memory; score: number }>();
+  const addRank = (list: Memory[], weight: number) => {
+    for (const [index, memory] of list.entries()) {
+      const key = keyOf(memory);
+      const current = scores.get(key);
+      const delta = weight / (k + index + 1);
+      if (current) current.score += delta;
+      else scores.set(key, { memory, score: delta });
+    }
+  };
+  addRank(lexical, 1.15);
+  addRank(dense, 1.0);
+  return [...scores.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map(({ memory }) => memory);
+}
+
 export function hybridRecall(store: MemoryStore, embed: Embed) {
   let busy = false;
   async function vector(text: string, query: boolean) {
@@ -99,12 +130,10 @@ export function hybridRecall(store: MemoryStore, embed: Embed) {
     async recall(owner: string, request: Query) {
       const limit = request.limit ?? 5;
       const input = { ...request, limit: Math.min(15, limit * 2) };
-      const lexical = uniqueMatches(
-        store.recall(owner, input),
-        request.mode === "history",
-      ).slice(0, limit);
+      const historical = request.mode === "history";
+      const lexical = uniqueMatches(store.recall(owner, input), historical);
       if (lexical.length >= limit || !eligibleText(request.text) || busy)
-        return lexical;
+        return lexical.slice(0, limit);
       const timeout = new AbortController();
       const value = await Promise.race([
         vector(request.text, true).catch(() => undefined),
@@ -112,12 +141,12 @@ export function hybridRecall(store: MemoryStore, embed: Embed) {
           () => undefined,
         ),
       ]).finally(() => timeout.abort());
-      if (!value) return lexical;
-      const dense = store.dense(owner, input, embeddingModel, value);
-      return uniqueMatches(
-        [...lexical, ...dense],
-        request.mode === "history",
-      ).slice(0, limit);
+      if (!value) return lexical.slice(0, limit);
+      const dense = uniqueMatches(
+        store.dense(owner, input, embeddingModel, value),
+        historical,
+      );
+      return fuseRrf(lexical, dense, limit, historical);
     },
   };
 }

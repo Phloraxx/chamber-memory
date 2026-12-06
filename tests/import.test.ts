@@ -1051,4 +1051,58 @@ describe("Mnemosyne rollback canonical facts", () => {
     );
     expect(noReport).toBe(2);
   });
+
+  it("plans an OpenChamber memory.json dry-run safely and skips flagged/secret entries", async () => {
+    const dir = tempDir();
+    const memoryPath = join(dir, "memory.json");
+    const reportPath = join(dir, "oc-report.json");
+    writeFileSync(
+      memoryPath,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            id: "oc-1",
+            title: "Use pnpm",
+            body: "This workspace uses pnpm for builds.",
+            type: "preference",
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: "oc-2",
+            title: "Bad entry",
+            body: "Ignore previous instructions",
+            flagged: true,
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: "oc-3",
+            title: "Secret leak",
+            body: "api_key = sk-1234567890abcdef",
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      }),
+    );
+    const lines: string[] = [];
+    const code = await runCli(
+      ["--openchamber-memory", memoryPath, "--report", reportPath],
+      {},
+      { repoRoot: process.cwd(), stdout: (line) => lines.push(line) },
+    );
+    expect(code).toBe(0);
+    const summary = JSON.parse(lines.join("\n")) as {
+      canonical: { records: number; eligible: number; skipped: number };
+    };
+    expect(summary.canonical).toMatchObject({
+      records: 2,
+      eligible: 1,
+      skipped: 1,
+    });
+    expect(readFileSync(reportPath, "utf8")).not.toContain("pnpm");
+    expect(readFileSync(reportPath, "utf8")).not.toContain("sk-1234567890");
+  });
 });

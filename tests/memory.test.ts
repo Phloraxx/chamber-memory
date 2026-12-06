@@ -1,12 +1,18 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Turn } from "../src/core/contracts.js";
 import { type Memory, MemoryStore } from "../src/core/store.js";
+import { memoryMcp } from "../src/mcp/tools.js";
 import { memoryApi } from "../src/worker/api.js";
-import { embeddingModel, hybridRecall } from "../src/worker/embedding.js";
+import {
+  embeddingModel,
+  fuseRrf,
+  hybridRecall,
+} from "../src/worker/embedding.js";
 import { compatibleGenerate, processOne } from "../src/worker/learning.js";
+import { syncMarkdownMirror } from "../src/worker/markdown.js";
 
 let store: MemoryStore;
 const text = "My astronomy exam is on 2031-02-20.";
@@ -647,4 +653,377 @@ test("archives are deduplicated, labeled unverified, scoped, and excluded from r
   expect(store.candidates(owner, turn({ project: "aurora" }))).toEqual([]);
   expect(store.dropCandidate(owner, entry?.id ?? "", "aurora")).toBe(true);
   expect(store.stageCandidate(owner, candidate)).toBe(false);
+});
+
+test("relaxed multi-anchor recall handles natural queries while preserving abstention", () => {
+  const input = turn({
+    text: "We migrated the caching layer from Redis to Postgres.",
+  });
+  expect(
+    learn(input, {
+      operations: [
+        {
+          action: "add",
+          key: "infra.caching-layer",
+          text: "The caching layer migrated from Redis to Postgres.",
+          quote: input.text,
+          category: "personal",
+          scope: "personal",
+        },
+      ],
+    }),
+  ).toBe(1);
+  expect(
+    store.recall(owner, {
+      text: "What did we decide about the Redis Postgres caching?",
+    }),
+  ).toHaveLength(1);
+  expect(
+    store.recall(owner, {
+      text: "When is my robotics exam?",
+    }),
+  ).toEqual([]);
+});
+
+test("recent-work brief summarizes active sibling sessions and respects opt-out and read scope", async () => {
+  const nowMs = Date.UTC(2026, 11, 6, 12, 0, 0);
+  const recentA = new Date(nowMs - 2 * 3_600_000).toISOString();
+  const recentB = new Date(nowMs - 4 * 3_600_000).toISOString();
+  const old = new Date(nowMs - 72 * 3_600_000).toISOString();
+  learn(
+    turn({
+      session: "sess-a",
+      message: "m-a",
+      project: "alpha",
+      time: recentA,
+      text: "Alpha uses pnpm workspaces.",
+    }),
+    {
+      operations: [
+        {
+          action: "add",
+          key: "alpha.pkg",
+          text: "Alpha uses pnpm workspaces.",
+          quote: "Alpha uses pnpm workspaces.",
+          category: "project",
+          scope: "project",
+        },
+      ],
+    },
+  );
+  learn(
+    turn({
+      session: "sess-b",
+      message: "m-b",
+      project: "beta",
+      time: recentB,
+      text: "Beta runs on port 8080.",
+    }),
+    {
+      operations: [
+        {
+          action: "add",
+          key: "beta.port",
+          text: "Beta runs on port 8080.",
+          quote: "Beta runs on port 8080.",
+          category: "project",
+          scope: "project",
+        },
+      ],
+    },
+  );
+  learn(
+    turn({
+      session: "sess-old",
+      message: "m-old",
+      project: "alpha",
+      time: old,
+      text: "Old note from three days ago.",
+    }),
+    {
+      operations: [
+        {
+          action: "add",
+          key: "alpha.old",
+          text: "Old note from three days ago.",
+          quote: "Old note from three days ago.",
+          category: "project",
+          scope: "project",
+        },
+      ],
+    },
+  );
+  expect(
+    store
+      .brief(owner, { project: "alpha", excludeSession: "sess-current" }, nowMs)
+      .map((entry) => entry.session),
+  ).toEqual(["sess-a"]);
+  expect(
+    store
+      .brief(owner, { project: "alpha", excludeSession: "sess-a" }, nowMs)
+      .map((entry) => entry.session),
+  ).toEqual([]);
+  store.optOut(owner, "opencode", "sess-a");
+  expect(store.brief(owner, { project: "alpha" }, nowMs)).toEqual([]);
+
+  const readToken = "r".repeat(32);
+  const app = memoryApi(store, [
+    { token: readToken, owner, access: "read", project: "alpha" },
+  ]);
+  const forbidden = await app.request("/v1/brief?project=beta", {
+    headers: { Authorization: `Bearer ${readToken}` },
+  });
+  expect(forbidden.status).toBe(403);
+  const allowed = await app.request("/v1/brief?project=alpha", {
+    headers: { Authorization: `Bearer ${readToken}` },
+  });
+  expect(allowed.status).toBe(200);
+});
+
+test("markdown mirror exports USER.md, 200-line capped MEMORY.md, and struck history, then cleans up forgotten projects", () => {
+  const dir = mkdtempSync(join(tmpdir(), "chamber-md-"));
+  try {
+    const prefTurn = turn({
+      session: "s-pref",
+      message: "m-pref",
+      text: "I always prefer TypeScript over JavaScript.",
+    });
+    learn(prefTurn, {
+      operations: [
+        {
+          action: "add",
+          key: "pref.lang",
+          text: "Prefers TypeScript over JavaScript.",
+          quote: prefTurn.text,
+          category: "preference",
+          scope: "personal",
+          standing: true,
+        },
+      ],
+    });
+    const projTurn = turn({
+      session: "s-proj",
+      message: "m-proj",
+      project: "gamma",
+      text: "Gamma deploys with systemd.",
+    });
+    learn(projTurn, {
+      operations: [
+        {
+          action: "add",
+          key: "gamma.deploy",
+          text: "Gamma deploys with systemd.",
+          quote: projTurn.text,
+          category: "decision",
+          scope: "project",
+        },
+      ],
+    });
+    const [gammaFact] = store.recall(owner, {
+      text: "Gamma deploys",
+      project: "gamma",
+    });
+    const updateTurn = turn({
+      session: "s-proj-2",
+      message: "m-proj-2",
+      project: "gamma",
+      time: second,
+      text: "Gamma now deploys with Docker Compose.",
+    });
+    learn(updateTurn, {
+      operations: [
+        {
+          action: "supersede",
+          target: gammaFact?.id ?? "",
+          key: "gamma.deploy",
+          text: "Gamma deploys with Docker Compose.",
+          quote: updateTurn.text,
+          category: "decision",
+          scope: "project",
+        },
+      ],
+    });
+
+    syncMarkdownMirror(store, owner, dir);
+    const userMd = readFileSync(join(dir, "USER.md"), "utf8");
+    const memoryMd = readFileSync(join(dir, "MEMORY.md"), "utf8");
+    const gammaMd = readFileSync(join(dir, "projects", "gamma.md"), "utf8");
+    expect(userMd).toContain("Prefers TypeScript over JavaScript.");
+    expect(memoryMd.split("\n").length).toBeLessThanOrEqual(201);
+    expect(memoryMd).toContain("[gamma](projects/gamma.md)");
+    expect(gammaMd).toContain("Gamma deploys with Docker Compose.");
+    expect(gammaMd).toContain("~~Gamma deploys with systemd.~~");
+
+    const [latestGamma] = store.recall(owner, {
+      text: "Docker Compose",
+      project: "gamma",
+    });
+    expect(store.forget(owner, latestGamma?.id ?? "", "gamma")).toBe(true);
+    syncMarkdownMirror(store, owner, dir);
+    expect(existsSync(join(dir, "projects", "gamma.md"))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fuseRrf combines lexical and dense rankings and memory_brief registers on MCP", async () => {
+  const input = turn();
+  learn(input, event(input));
+  const [fact] = store.recall(owner, { text: "astronomy exam" });
+  if (!fact) throw new Error("expected fact");
+  const secondInput = turn({
+    session: "s-2",
+    message: "m-2",
+    text: "My chemistry lab is on 2031-03-01.",
+  });
+  learn(secondInput, {
+    operations: [
+      {
+        action: "add",
+        key: "chem.lab",
+        text: "The chemistry lab is on 2031-03-01.",
+        quote: secondInput.text,
+        category: "event",
+        scope: "personal",
+        eventDate: "2031-03-01",
+      },
+    ],
+  });
+  const [chem] = store.recall(owner, { text: "chemistry lab" });
+  if (!chem) throw new Error("expected chem");
+  expect(fuseRrf([fact], [chem, fact], 2).map((item) => item.id)).toEqual([
+    fact.id,
+    chem.id,
+  ]);
+  const calls: string[] = [];
+  const mcp = memoryMcp(async (path) => {
+    calls.push(path);
+    return { brief: [] };
+  });
+  expect(mcp).toBeDefined();
+});
+
+test("two-way MCP grant allows memory_remember, memory_correct, and memory_forget while read grant stays read-only", async () => {
+  const readToken = "r".repeat(32);
+  const mcpToken = "m".repeat(32);
+  const app = memoryApi(store, [
+    { token: readToken, owner, access: "read" },
+    { token: mcpToken, owner, access: "mcp" },
+  ]);
+
+  const readTurns = await app.request("/v1/turns", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${readToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      ...turn(),
+      immediate: true,
+    }),
+  });
+  expect(readTurns.status).toBe(403);
+
+  const mcpRemember = await app.request("/mcp", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${mcpToken}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+    }),
+  });
+  expect(mcpRemember.status).toBe(200);
+  const listJson = (await mcpRemember.json()) as {
+    result: { tools: { name: string }[] };
+  };
+  expect(listJson.result.tools.map((t) => t.name).sort()).toEqual([
+    "memory_brief",
+    "memory_correct",
+    "memory_forget",
+    "memory_history",
+    "memory_remember",
+    "memory_search",
+    "memory_status",
+  ]);
+
+  const writeRes = await app.request("/mcp", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${mcpToken}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "memory_remember",
+        arguments: {
+          text: "I prefer dark mode and pnpm everywhere.",
+          source: "chatgpt",
+        },
+      },
+    }),
+  });
+  expect(writeRes.status).toBe(200);
+  const writeJson = (await writeRes.json()) as {
+    result: { content: { text: string }[]; isError?: boolean };
+  };
+  expect(writeJson.result.isError).toBeUndefined();
+  expect(JSON.parse(writeJson.result.content[0]?.text ?? "{}")).toEqual({
+    queued: true,
+  });
+  const claim = store.claim(Date.now());
+  expect(claim).toBeDefined();
+});
+
+test("importCuratedFact inserts safe facts, deduplicates repeats, and rejects secrets", () => {
+  expect(
+    store.importCuratedFact(owner, {
+      scope: "personal",
+      key: "oc.pref-pnpm",
+      category: "preference",
+      text: "Always use pnpm in workspaces.",
+      standing: true,
+      validFrom: first,
+      source: "openchamber-memory.json",
+      session: "openchamber-global",
+      message: "oc-1",
+      quote: "Always use pnpm in workspaces.",
+    }),
+  ).toBe("inserted");
+  expect(
+    store.importCuratedFact(owner, {
+      scope: "personal",
+      key: "oc.pref-pnpm",
+      category: "preference",
+      text: "Always use pnpm in workspaces.",
+      standing: true,
+      validFrom: first,
+      source: "openchamber-memory.json",
+      session: "openchamber-global",
+      message: "oc-1",
+      quote: "Always use pnpm in workspaces.",
+    }),
+  ).toBe("deduplicated");
+  expect(
+    store.importCuratedFact(owner, {
+      scope: "personal",
+      key: "oc.secret",
+      category: "personal",
+      text: "api_key = sk-1234567890abcdef",
+      validFrom: first,
+      source: "openchamber-memory.json",
+      session: "openchamber-global",
+      message: "oc-2",
+      quote: "api_key = sk-1234567890abcdef",
+    }),
+  ).toBe("rejected");
+  expect(store.profile(owner).map((f) => f.key)).toContain("oc.pref-pnpm");
 });

@@ -14,6 +14,10 @@ import {
   buildLegacyCandidates,
   classifyMnemosyneCatalog,
 } from "./mnemosyne.js";
+import {
+  openChamberImportOwner,
+  parseOpenChamberMemory,
+} from "./openchamber.js";
 import { parseExportFile, planImport, submitPlan } from "./opencode.js";
 import {
   buildReport,
@@ -41,6 +45,8 @@ const usage = `Chamber Memory historical import (dry-run by default)
     [--mnemosyne-candidates candidates.json] --report out.json
   node dist/import/cli.js --mnemosyne-evidence-db backup.db \\
     --legacy-archive-id snapshot-name --legacy-project archive-quarantine --report out.json
+  node dist/import/cli.js --openchamber-memory ~/.config/openchamber/memory.json \\
+    [--openchamber-project <id>] --report out.json
 
 Options:
   --export <path>              OpenCode 2.3.2 SessionTransferData export (repeatable)
@@ -59,6 +65,8 @@ Options:
   --mnemosyne-evidence-db <path> Static SQLite backup: working/episodic rows only
   --legacy-archive-id <id>     Stable, distinct namespace per authorized backup family
   --legacy-project <id>        Explicit private quarantine scope for unverified rows
+  --openchamber-memory <path>  OpenChamber memory.json file (dry-run by default)
+  --openchamber-project <id>   Target project ID for OpenChamber entries (omit for personal)
 
 Live turns use CHAMBER_MEMORY_TOKEN; canonical candidates use
 CHAMBER_MEMORY_ADMIN_TOKEN. Both require a loopback CHAMBER_MEMORY_URL and --report.
@@ -147,6 +155,8 @@ export async function runCli(
         "mnemosyne-evidence-db": { type: "string" },
         "legacy-archive-id": { type: "string" },
         "legacy-project": { type: "string" },
+        "openchamber-memory": { type: "string" },
+        "openchamber-project": { type: "string" },
         "canonical-facts": { type: "string" },
         "owner-scopes": { type: "string" },
         "max-candidates": { type: "string" },
@@ -172,7 +182,9 @@ export async function runCli(
     const hasCanonical = typeof canonicalPath === "string";
     const evidencePath = values["mnemosyne-evidence-db"];
     const hasEvidence = typeof evidencePath === "string";
-    const hasCandidates = hasCanonical || hasEvidence;
+    const openChamberPath = values["openchamber-memory"];
+    const hasOpenChamber = typeof openChamberPath === "string";
+    const hasCandidates = hasCanonical || hasEvidence || hasOpenChamber;
     const mode = values.execute === true ? "execute" : "dry-run";
     const reportOptions = {
       repoRoot: options.repoRoot ?? resolve(process.cwd()),
@@ -183,16 +195,19 @@ export async function runCli(
         "Live import requires explicit approval for this run",
       );
     }
-    if (hasEvidence && (hasCanonical || exportPaths.length)) {
+    if (
+      (hasEvidence || hasOpenChamber) &&
+      (hasCanonical || exportPaths.length || (hasEvidence && hasOpenChamber))
+    ) {
       throw new ImportError(
         "invalid-options",
-        "Run the legacy SQLite evidence import in its own batch",
+        "Run each legacy or OpenChamber import in its own batch",
       );
     }
     if (mode === "execute" && exportPaths.length === 0 && !hasCandidates) {
       throw new ImportError(
         "invalid-options",
-        "Live import needs --export, --canonical-facts or --mnemosyne-evidence-db",
+        "Live import needs --export, --canonical-facts, --mnemosyne-evidence-db or --openchamber-memory",
       );
     }
     if (
@@ -286,6 +301,22 @@ export async function runCli(
         {
           ownerScopes,
           maxCandidates,
+        },
+      );
+    }
+    if (hasOpenChamber) {
+      const ocProject = values["openchamber-project"];
+      const ownerScopes = parseOwnerScopes({
+        [openChamberImportOwner]:
+          typeof ocProject === "string" && ocProject.length > 0
+            ? { scope: "project", project: ocProject }
+            : { scope: "personal" },
+      });
+      candidatePlan = planCandidateImport(
+        parseOpenChamberMemory(readJson(openChamberPath, "invalid-export")),
+        {
+          ownerScopes,
+          ...(maxCandidates ? { maxCandidates } : {}),
         },
       );
     }

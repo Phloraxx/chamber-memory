@@ -22,6 +22,10 @@ export const turn = z.strictObject({
 });
 export type Turn = z.infer<typeof turn>;
 
+export const turnSubmission = turn.extend({
+  immediate: z.boolean().optional(),
+});
+
 export const archiveTextMax = 2_000;
 export const archiveCandidate = z
   .strictObject({
@@ -52,6 +56,14 @@ export const query = z.strictObject({
   limit: z.number().int().min(1).max(15).default(5),
 });
 export type Query = z.input<typeof query>;
+
+export const briefQuery = z.strictObject({
+  project: id.optional(),
+  excludeSession: id.optional(),
+  hours: z.coerce.number().int().min(1).max(168).default(48),
+  limit: z.coerce.number().int().min(1).max(20).default(10),
+});
+export type BriefQuery = z.input<typeof briefQuery>;
 
 const assertion = {
   quote: z.string().trim().min(8).max(1_000),

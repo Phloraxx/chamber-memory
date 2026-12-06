@@ -11,6 +11,7 @@ import {
   openCodeGenerate,
   processOne,
 } from "./learning.js";
+import { syncMarkdownMirror } from "./markdown.js";
 
 const loopback = z.url().refine((url) => {
   const parsed = new URL(url);
@@ -36,6 +37,7 @@ const env = z
     CHAMBER_MEMORY_TOKEN: token,
     CHAMBER_MEMORY_ADMIN_TOKEN: token.optional(),
     CHAMBER_MEMORY_READ_TOKEN: token.optional(),
+    CHAMBER_MEMORY_MCP_TOKEN: token.optional(),
     CHAMBER_MEMORY_OWNER: z.string().min(1).max(100).default("local"),
     CHAMBER_MEMORY_QUIET_MS: z.coerce
       .number()
@@ -63,6 +65,7 @@ const env = z
       .max(23)
       .default(3),
     CHAMBER_MEMORY_EMBEDDING_DIR: z.string().optional(),
+    CHAMBER_MEMORY_MARKDOWN_DIR: z.string().min(1).optional(),
   })
   .safeParse(process.env);
 if (!env.success) {
@@ -77,7 +80,8 @@ const owner = config.CHAMBER_MEMORY_OWNER;
 const hostToken = config.CHAMBER_MEMORY_TOKEN;
 const adminToken = config.CHAMBER_MEMORY_ADMIN_TOKEN;
 const readToken = config.CHAMBER_MEMORY_READ_TOKEN;
-const tokens = [hostToken, adminToken, readToken].filter(Boolean);
+const mcpToken = config.CHAMBER_MEMORY_MCP_TOKEN;
+const tokens = [hostToken, adminToken, readToken, mcpToken].filter(Boolean);
 if (new Set(tokens).size !== tokens.length)
   throw new Error("Use distinct service tokens");
 process.umask(0o077);
@@ -110,6 +114,18 @@ const consolidate = config.CHAMBER_MEMORY_DREAM_MODEL
   ? provider(config.CHAMBER_MEMORY_DREAM_MODEL)
   : undefined;
 const store = new MemoryStore(config.CHAMBER_MEMORY_DB);
+const refreshMarkdown = () => {
+  if (!config.CHAMBER_MEMORY_MARKDOWN_DIR) return;
+  try {
+    syncMarkdownMirror(store, owner, config.CHAMBER_MEMORY_MARKDOWN_DIR);
+  } catch (error) {
+    console.error(
+      "Markdown mirror sync failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+};
+refreshMarkdown();
 let hybrid: ReturnType<typeof hybridRecall> | undefined;
 if (config.CHAMBER_MEMORY_EMBEDDING_DIR) {
   void loadEmbedder(config.CHAMBER_MEMORY_EMBEDDING_DIR)
@@ -131,12 +147,14 @@ const app = memoryApi(
     ...(readToken
       ? [{ token: readToken, owner, access: "read" as const }]
       : []),
+    ...(mcpToken ? [{ token: mcpToken, owner, access: "mcp" as const }] : []),
   ],
   config.CHAMBER_MEMORY_QUIET_MS,
   {
     dreams: Boolean(consolidate),
     recall: async (scope, request) =>
       hybrid ? hybrid.recall(scope, request) : store.recall(scope, request),
+    onMutate: refreshMarkdown,
   },
 );
 const server = serve(
@@ -169,6 +187,7 @@ const timer = setInterval(() => {
     config.CHAMBER_MEMORY_DAILY_CALLS,
   )
     .then(async (processed) => {
+      if (processed) refreshMarkdown();
       if (!processed && hybrid && !embeddingFailed) {
         await hybrid.indexOne().catch(() => {
           embeddingFailed = true;

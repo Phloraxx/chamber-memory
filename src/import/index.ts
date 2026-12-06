@@ -39,6 +39,10 @@ export {
   type Promotion,
 } from "./mnemosyne.js";
 export {
+  openChamberImportOwner,
+  parseOpenChamberMemory,
+} from "./openchamber.js";
+export {
   parseExportFile,
   planImport,
   type Sender,

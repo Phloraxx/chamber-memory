@@ -9,6 +9,8 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import {
   type ArchiveCandidate,
   archiveCandidate,
+  type BriefQuery,
+  briefQuery,
   eligibleText,
   proposals,
   type Query,
@@ -30,6 +32,13 @@ import {
 export type Fact = typeof facts.$inferSelect;
 export type Evidence = Omit<typeof evidence.$inferSelect, "fact">;
 export type Memory = Omit<Fact, "owner"> & { evidence: Evidence[] };
+export type BriefEntry = {
+  session: string;
+  source: string;
+  scope: string;
+  time: string;
+  summary: string;
+};
 type Job = typeof jobs.$inferSelect;
 export type Claim = Job & { lease: string; payload: string };
 type DreamWindow = { anchors: Fact[]; candidates: Fact[]; nextCursor: number };
@@ -362,6 +371,105 @@ export class MemoryStore {
     );
   }
 
+  importCuratedFact(
+    owner: string,
+    input: {
+      scope: "personal" | "project";
+      project?: string;
+      key: string;
+      category: "personal" | "preference" | "event" | "project" | "decision";
+      text: string;
+      standing?: boolean;
+      validFrom: string;
+      recordedAt?: string;
+      source: string;
+      session: string;
+      message: string;
+      quote: string;
+    },
+  ): "inserted" | "deduplicated" | "rejected" {
+    const text = input.text.trim().slice(0, 2_000);
+    const quote = input.quote.trim().slice(0, 1_000);
+    if (
+      text.length < 5 ||
+      quote.length < 5 ||
+      !eligibleText(text) ||
+      !eligibleText(quote)
+    ) {
+      return "rejected";
+    }
+    if (input.scope === "project" && !input.project) return "rejected";
+    const resolvedScope =
+      input.scope === "project" ? projectScope(input.project) : "personal";
+    const topicKey = digest("topic", owner, resolvedScope, input.key);
+    const turnId = digest(
+      "turn",
+      owner,
+      input.source,
+      input.session,
+      input.message,
+    );
+    const recordedAt = input.recordedAt ?? now();
+    return this.db.transaction(
+      (tx) => {
+        if (
+          [topicKey, turnId].some((id) =>
+            tx.select().from(suppressions).where(eq(suppressions.id, id)).get(),
+          )
+        ) {
+          return "rejected" as const;
+        }
+        const existing = tx
+          .select()
+          .from(facts)
+          .where(
+            and(
+              eq(facts.owner, owner),
+              eq(facts.scope, resolvedScope),
+              eq(facts.key, input.key),
+              isNull(facts.validUntil),
+            ),
+          )
+          .get();
+        if (existing) {
+          return "deduplicated" as const;
+        }
+        const factId = randomUUID();
+        tx.insert(facts)
+          .values({
+            id: factId,
+            owner,
+            scope: resolvedScope,
+            key: input.key,
+            category: input.category,
+            text,
+            eventDate: null,
+            standing:
+              resolvedScope === "personal" &&
+              Boolean(input.standing) &&
+              input.category === "preference",
+            validFrom: input.validFrom,
+            recordedAt,
+            supersedes: null,
+          })
+          .run();
+        tx.insert(evidence)
+          .values({
+            fact: factId,
+            source: input.source,
+            session: input.session,
+            message: input.message,
+            time: input.validFrom,
+            quote,
+          })
+          .onConflictDoNothing()
+          .run();
+        return "inserted" as const;
+      },
+      { behavior: "immediate" },
+    );
+  }
+
   staged(owner: string, project?: string) {
     return this.db
       .select()
@@ -510,26 +618,52 @@ export class MemoryStore {
     const instant = request.asOf ?? now();
     const terms = searchTerms(text);
     if (!terms.length) return [];
-    const rows = this.sqlite
-      .prepare(`
-      SELECT f.id FROM facts_fts
+    const params = {
+      owner,
+      scope: projectScope(project),
+      instant,
+      mode,
+      day: instant.slice(0, 10),
+      limit,
+    };
+    const search = this.sqlite.prepare(`
+      SELECT f.id, f.key, f.text FROM facts_fts
       JOIN facts AS f ON f.rowid = facts_fts.rowid
       WHERE facts_fts MATCH @match AND f.owner = @owner AND f.scope IN ('personal', @scope)
         AND f.valid_from <= @instant
         AND (@mode = 'history' OR f.valid_until IS NULL OR f.valid_until > @instant)
         AND (@mode != 'upcoming' OR f.event_date >= @day)
       ORDER BY bm25(facts_fts, 2, 1), f.valid_from DESC, f.id LIMIT @limit
-    `)
-      .all({
-        match: terms.map((term) => `"${term}"`).join(" AND "),
-        owner,
-        scope: projectScope(project),
-        instant,
-        mode,
-        day: instant.slice(0, 10),
-        limit,
-      }) as { id: string }[];
-    return rows.flatMap(({ id }) => {
+    `);
+    const strictRows = search.all({
+      ...params,
+      match: terms.map((term) => `"${term}"`).join(" AND "),
+    }) as { id: string; key: string; text: string }[];
+    const seen = new Set(strictRows.map((row) => row.id));
+    const ids = strictRows.map((row) => row.id);
+    if (ids.length < limit && terms.length >= 2) {
+      const anchors = terms.filter((term) => !generic.has(term));
+      if (anchors.length >= 1) {
+        const minAnchors = Math.min(2, anchors.length);
+        const relaxedRows = search.all({
+          ...params,
+          limit: Math.min(30, limit * 4),
+          match: anchors.map((term) => `"${term}"`).join(" OR "),
+        }) as { id: string; key: string; text: string }[];
+        for (const row of relaxedRows) {
+          if (seen.has(row.id)) continue;
+          const words = new Set(searchTerms(`${row.key} ${row.text}`));
+          const matchedAnchors = anchors.filter((term) =>
+            words.has(term),
+          ).length;
+          if (matchedAnchors < minAnchors) continue;
+          seen.add(row.id);
+          ids.push(row.id);
+          if (ids.length >= limit) break;
+        }
+      }
+    }
+    return ids.flatMap((id) => {
       const fact = this.fact(
         owner,
         id,
@@ -1241,5 +1375,73 @@ export class MemoryStore {
       ORDER BY r.recorded_at DESC LIMIT 30
     `)
       .all({ owner, scope: projectScope(project) });
+  }
+
+  brief(
+    owner: string,
+    input: BriefQuery = {},
+    clock = Date.now(),
+  ): BriefEntry[] {
+    const request = briefQuery.parse(input);
+    const cutoff = new Date(clock - request.hours * 3_600_000).toISOString();
+    const rows = this.sqlite
+      .prepare(`
+      SELECT e.session, e.source, f.scope, e.time, f.text
+      FROM evidence AS e
+      JOIN facts AS f ON f.id = e.fact
+      WHERE f.owner = @owner
+        AND f.valid_until IS NULL
+        AND f.scope IN ('personal', @scope)
+        AND e.time >= @cutoff
+        AND e.source != 'manual'
+        AND (@excludeSession IS NULL OR e.session != @excludeSession)
+      ORDER BY e.time DESC, f.recorded_at DESC, f.id
+      LIMIT 100
+    `)
+      .all({
+        owner,
+        scope: projectScope(request.project),
+        cutoff,
+        excludeSession: request.excludeSession ?? null,
+      }) as {
+      session: string;
+      source: string;
+      scope: string;
+      time: string;
+      text: string;
+    }[];
+    const seen = new Set<string>();
+    const entries: BriefEntry[] = [];
+    for (const row of rows) {
+      if (this.optedOut(owner, row.source, row.session)) continue;
+      const key = `${row.source}\0${row.session}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({
+        session: row.session,
+        source: row.source,
+        scope: row.scope,
+        time: row.time,
+        summary: row.text.replace(/\s+/gu, " ").trim().slice(0, 160),
+      });
+      if (entries.length >= request.limit) break;
+    }
+    return entries;
+  }
+
+  snapshot(owner: string): Omit<Fact, "owner">[] {
+    return this.db
+      .select()
+      .from(facts)
+      .where(eq(facts.owner, owner))
+      .orderBy(
+        asc(facts.scope),
+        desc(facts.standing),
+        asc(facts.category),
+        desc(facts.validFrom),
+        asc(facts.id),
+      )
+      .all()
+      .map(({ owner: _owner, ...fact }) => fact);
   }
 }
