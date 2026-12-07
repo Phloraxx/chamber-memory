@@ -28,7 +28,8 @@ const authorized = (header) => {
   return timingSafeEqual(incoming, expected);
 };
 
-const proxy = createProxy();
+const workerOrigin = process.env.CHAMBER_MEMORY_URL?.trim();
+const proxy = createProxy(workerOrigin ? { origin: workerOrigin } : {});
 const MAX_BODY = 64_000;
 
 const reply = (res, status, body) => {

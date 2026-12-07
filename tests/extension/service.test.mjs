@@ -39,6 +39,7 @@ async function start({ provisioned = true } = {}) {
     chmodSync(file, 0o600);
   }
   const port = await freePort();
+  const deadWorkerPort = await freePort();
   const child = spawn(
     process.execPath,
     [join(process.cwd(), "extension/service/main.js")],
@@ -47,6 +48,7 @@ async function start({ provisioned = true } = {}) {
         PATH: process.env.PATH ?? "",
         HOME: home,
         XDG_CONFIG_HOME: home,
+        CHAMBER_MEMORY_URL: `http://127.0.0.1:${deadWorkerPort}`,
         OPENCHAMBER_SERVICE_PORT: String(port),
         OPENCHAMBER_SERVICE_TOKEN: HOST_TOKEN,
       },
